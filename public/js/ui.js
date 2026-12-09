@@ -1,0 +1,221 @@
+// DOM helpers, formatting and shared widgets. Text is always set with
+// textContent, never innerHTML, so names typed by users can't inject markup.
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const SVG_TAGS = new Set(['svg', 'path', 'rect', 'g', 'line', 'text', 'circle', 'defs', 'pattern', 'title', 'polyline']);
+
+export function h(tag, attrs, ...children) {
+  const isSvg = SVG_TAGS.has(tag);
+  const el = isSvg ? document.createElementNS(SVG_NS, tag) : document.createElement(tag);
+  if (attrs && (typeof attrs !== 'object' || attrs instanceof Node || Array.isArray(attrs))) {
+    children.unshift(attrs);
+    attrs = null;
+  }
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v == null || v === false) continue;
+    if (k === 'class') el.setAttribute('class', Array.isArray(v) ? v.filter(Boolean).join(' ') : v);
+    else if (k === 'style') Object.assign(el.style, v);
+    else if (k === 'dataset') Object.assign(el.dataset, v);
+    else if (k.startsWith('on') && typeof v === 'function') el.addEventListener(k.slice(2).toLowerCase(), v);
+    else if (k === 'value' && !isSvg) el.value = v;
+    else if (k === 'checked' || k === 'selected' || k === 'disabled' || k === 'hidden') el[k] = !!v;
+    else el.setAttribute(k, v === true ? '' : v);
+  }
+  append(el, children);
+  return el;
+}
+
+function append(el, children) {
+  for (const c of children.flat(Infinity)) {
+    if (c == null || c === false) continue;
+    el.append(c instanceof Node ? c : document.createTextNode(String(c)));
+  }
+}
+
+export function mount(el, ...children) {
+  el.replaceChildren();
+  append(el, children);
+  return el;
+}
+
+// ---------- icons (simple strokes, drawn for this app) ----------
+const ICONS = {
+  home: 'M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z',
+  list: 'M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01',
+  calendar: 'M4 6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v13a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2zM4 10h16M8 2v4M16 2v4',
+  chart: 'M4 20V10M10 20V4M16 20v-7M22 20H2',
+  settings: 'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z',
+  plus: 'M12 5v14M5 12h14',
+  x: 'M6 6l12 12M18 6 6 18',
+  check: 'M5 12.5l4.5 4.5L19 7',
+  search: 'M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM20 20l-4-4',
+  left: 'M15 6l-6 6 6 6',
+  right: 'M9 6l6 6-6 6',
+  edit: 'M4 20h4L19 9l-4-4L4 16zM14 6l4 4',
+  trash: 'M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3',
+  bell: 'M6 16V11a6 6 0 1 1 12 0v5l2 2H4zM10 21h4',
+  link: 'M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1',
+  logout: 'M15 4h4v16h-4M10 8l-4 4 4 4M6 12h11',
+  up: 'M12 19V5M6 11l6-6 6 6',
+  refresh: 'M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7',
+  download: 'M12 4v11M7 10l5 5 5-5M5 20h14',
+  upload: 'M12 20V9M7 14l5-5 5 5M5 4h14',
+  sun: 'M12 17a5 5 0 1 0 0-10 5 5 0 0 0 0 10zM12 1v2M12 21v2M4.2 4.2l1.4 1.4M18.4 18.4l1.4 1.4M1 12h2M21 12h2M4.2 19.8l1.4-1.4M18.4 5.6l1.4-1.4',
+  more: 'M5 12h.01M12 12h.01M19 12h.01',
+  sparkle: 'M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z',
+};
+
+export function icon(name, size = 20) {
+  return h('svg', { class: 'icon', width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' },
+    h('path', { d: ICONS[name] || '' }));
+}
+
+export function logo(size = 32) {
+  return h('img', { src: '/assets/logo.svg', width: size, height: size, alt: '', class: 'brand-mark' });
+}
+
+// ---------- formatting ----------
+export function money(amount, currency, opts = {}) {
+  if (amount == null || Number.isNaN(amount)) return '–';
+  try {
+    return new Intl.NumberFormat(undefined, { style: 'currency', currency, ...opts }).format(amount);
+  } catch {
+    return `${Number(amount).toFixed(2)} ${currency}`;
+  }
+}
+
+export function moneyShort(amount, currency) {
+  return money(amount, currency, Math.abs(amount) >= 1000 ? { maximumFractionDigits: 0 } : {});
+}
+
+export function parseDate(s) {
+  const [y, m, d] = s.split('-').map(Number);
+  return new Date(y, m - 1, d);
+}
+
+export function fmtDate(s, opts = { month: 'short', day: 'numeric' }) {
+  if (!s) return '–';
+  const d = parseDate(s);
+  const sameYear = d.getFullYear() === new Date().getFullYear();
+  return d.toLocaleDateString(undefined, sameYear || opts.year ? opts : { ...opts, year: 'numeric' });
+}
+
+export function relDays(days) {
+  if (days == null) return '';
+  if (days === 0) return 'today';
+  if (days === 1) return 'tomorrow';
+  if (days === -1) return 'yesterday';
+  if (days < 0) return `${-days} days ago`;
+  if (days < 14) return `in ${days} days`;
+  if (days < 60) return `in ${Math.round(days / 7)} weeks`;
+  return `in ${Math.round(days / 30)} months`;
+}
+
+const UNIT_LABEL = { day: ['day', 'days', 'Daily'], week: ['week', 'weeks', 'Weekly'], month: ['month', 'months', 'Monthly'], year: ['year', 'years', 'Yearly'] };
+export function cycleLabel(unit, count = 1) {
+  if (unit === 'once') return 'One-time';
+  const [one, many, adj] = UNIT_LABEL[unit] || UNIT_LABEL.month;
+  return count === 1 ? adj : `Every ${count} ${many}`;
+}
+export function perUnit(unit, count = 1) {
+  if (unit === 'once') return '';
+  const [one, many] = UNIT_LABEL[unit] || UNIT_LABEL.month;
+  return count === 1 ? `/${one === 'month' ? 'mo' : one === 'year' ? 'yr' : one === 'week' ? 'wk' : 'day'}` : ` / ${count} ${many}`;
+}
+
+// ---------- pieces ----------
+export function avatar(sub, size = 'md') {
+  const letter = (sub.name || '?').trim().charAt(0).toUpperCase();
+  return h('span', { class: ['avatar', `avatar-${size}`, `tint-${sub.color || 'blue'}`], 'aria-hidden': 'true' },
+    sub.logo ? h('img', { src: `/logos/${sub.logo}`, alt: '', loading: 'lazy' }) : letter);
+}
+
+export function badge(text, kind = 'neutral', iconName) {
+  return h('span', { class: ['badge', `badge-${kind}`] }, iconName && icon(iconName, 12), text);
+}
+
+export function subBadges(s) {
+  const out = [];
+  if (s.flags.includes('overdue')) out.push(badge(`Overdue ${-s.days_until}d`, 'overdue'));
+  else if (s.flags.includes('renewing')) out.push(badge(s.days_until === 0 ? 'Renews today' : `Renews ${relDays(s.days_until)}`, 'renewing'));
+  if (s.flags.includes('price_up')) out.push(badge('Price went up', 'overdue', 'up'));
+  if (s.flags.includes('trial')) out.push(badge(s.trial_days === 0 ? 'Trial ends today' : `Trial · ${s.trial_days}d left`, 'info'));
+  if (s.flags.includes('cancelling')) out.push(badge(`Ends ${fmtDate(s.cancel_at)}`, 'neutral'));
+  if (s.flags.includes('cancelled')) out.push(badge('Cancelled', 'neutral'));
+  return out;
+}
+
+export function emptyState(title, text, action) {
+  return h('div', { class: 'empty' }, h('div', { class: 'empty-art' }, logo(44)), h('h3', title), text && h('p', text), action);
+}
+
+export function spinner() {
+  return h('div', { class: 'loading', role: 'status' }, h('span', { class: 'spin' }), h('span', { class: 'sr-only' }, 'Loading'));
+}
+
+// ---------- toast ----------
+let toastHost;
+export function toast(message, kind = 'ok') {
+  toastHost ??= document.body.appendChild(h('div', { class: 'toasts', role: 'status', 'aria-live': 'polite' }));
+  const t = h('div', { class: ['toast', `toast-${kind}`] }, message);
+  toastHost.append(t);
+  setTimeout(() => t.classList.add('out'), 3200);
+  setTimeout(() => t.remove(), 3600);
+}
+
+// ---------- dialogs ----------
+/** Opens a modal <dialog>. `build(close)` returns its content. Resolves with the close value. */
+export function openDialog(build, { className = '', label } = {}) {
+  return new Promise((resolve) => {
+    const dlg = h('dialog', { class: ['dialog', className], 'aria-label': label });
+    let value;
+    const close = (v) => { value = v; dlg.close(); };
+    dlg.addEventListener('close', () => { dlg.remove(); resolve(value); });
+    dlg.addEventListener('click', (e) => { if (e.target === dlg) close(); });
+    dlg.append(build(close));
+    document.body.append(dlg);
+    dlg.showModal();
+    dlg.querySelector('[autofocus]')?.focus();
+  });
+}
+
+export function confirmDialog({ title, text, confirm = 'Confirm', danger = false }) {
+  return openDialog((close) => h('div', { class: 'dialog-body dialog-small' },
+    h('h2', title),
+    text && h('p', { class: 'muted' }, text),
+    h('div', { class: 'dialog-actions' },
+      h('button', { class: 'btn btn-ghost', type: 'button', onclick: () => close(false) }, 'Cancel'),
+      h('button', { class: ['btn', danger ? 'btn-danger' : 'btn-primary'], type: 'button', autofocus: true, onclick: () => close(true) }, confirm))));
+}
+
+export function field(label, control, hint) {
+  const id = control.id || (control.id = `f-${Math.random().toString(36).slice(2, 9)}`);
+  return h('div', { class: 'field' }, h('label', { for: id }, label), control, hint && h('small', { class: 'hint' }, hint));
+}
+
+export function select(name, options, value, attrs = {}) {
+  return h('select', { name, ...attrs }, options.map(([v, label]) => h('option', { value: v, selected: String(v) === String(value ?? '') }, label)));
+}
+
+/** Show a server validation error next to the matching field, or as a toast. */
+export function showFormError(form, err) {
+  form.querySelectorAll('.field-error').forEach((e) => e.remove());
+  form.querySelectorAll('[aria-invalid]').forEach((e) => e.removeAttribute('aria-invalid'));
+  const input = err.field && form.querySelector(`[name="${err.field}"]`);
+  if (input) {
+    input.setAttribute('aria-invalid', 'true');
+    input.closest('.field')?.append(h('small', { class: 'field-error' }, err.message));
+    input.focus();
+  } else {
+    toast(err.message, 'error');
+  }
+}
+
+export const COLORS = ['blue', 'lavender', 'mint', 'gray', 'peach', 'rose'];
+
+export function colorPicker(name, value) {
+  return h('div', { class: 'swatches', role: 'radiogroup', 'aria-label': 'Color' },
+    COLORS.map((c) => h('label', { class: ['swatch', `tint-${c}`], title: c },
+      h('input', { type: 'radio', name, value: c, checked: (value || 'blue') === c }),
+      h('span', { class: 'sr-only' }, c))));
+}

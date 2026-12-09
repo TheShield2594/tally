@@ -1,0 +1,172 @@
+// Reminder channels and the hourly job that sends reminders.
+import { sendMail } from './smtp.js';
+import { listSubscriptions, rollForward } from './domain.js';
+import * as D from './dates.js';
+import { plain } from './db.js';
+
+/** Fields each channel type needs. `secret` fields are never sent back to the browser. */
+export const CHANNEL_TYPES = {
+  email: { label: 'Email', fields: [
+    { key: 'to', label: 'Send to', required: true },
+    { key: 'from', label: 'From', required: true },
+    { key: 'host', label: 'SMTP server', required: true },
+    { key: 'port', label: 'Port', placeholder: '587' },
+    { key: 'secure', label: 'Use TLS from the start (port 465)', type: 'checkbox' },
+    { key: 'user', label: 'Username' },
+    { key: 'pass', label: 'Password', secret: true },
+  ] },
+  ntfy: { label: 'ntfy', fields: [
+    { key: 'url', label: 'Server', placeholder: 'https://ntfy.sh', required: true },
+    { key: 'topic', label: 'Topic', required: true },
+    { key: 'token', label: 'Access token', secret: true },
+  ] },
+  discord: { label: 'Discord', fields: [{ key: 'webhook', label: 'Webhook URL', required: true, secret: true }] },
+  slack: { label: 'Slack or Mattermost', fields: [{ key: 'webhook', label: 'Incoming webhook URL', required: true, secret: true }] },
+  telegram: { label: 'Telegram', fields: [
+    { key: 'token', label: 'Bot token', required: true, secret: true },
+    { key: 'chat_id', label: 'Chat ID', required: true },
+  ] },
+  gotify: { label: 'Gotify', fields: [
+    { key: 'url', label: 'Server', required: true },
+    { key: 'token', label: 'App token', required: true, secret: true },
+  ] },
+  pushover: { label: 'Pushover', fields: [
+    { key: 'user', label: 'User key', required: true, secret: true },
+    { key: 'token', label: 'App token', required: true, secret: true },
+  ] },
+  webhook: { label: 'Webhook (JSON)', fields: [
+    { key: 'url', label: 'URL', required: true },
+    { key: 'header', label: 'Authorization header', secret: true },
+  ] },
+};
+
+export function redactConfig(type, config) {
+  const def = CHANNEL_TYPES[type];
+  const out = {};
+  for (const f of def?.fields ?? []) {
+    if (config[f.key] == null || config[f.key] === '') continue;
+    out[f.key] = f.secret ? '••••••' : config[f.key];
+  }
+  return out;
+}
+
+async function post(url, body, headers = {}) {
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...headers },
+    body: typeof body === 'string' ? body : JSON.stringify(body),
+    signal: AbortSignal.timeout(15000),
+  });
+  if (!res.ok) throw new Error(`${new URL(url).host} answered ${res.status}`);
+}
+
+const trimSlash = (s) => String(s).replace(/\/+$/, '');
+
+/** Send one message to one channel. `msg` has a title, a body and the items it covers. */
+export async function deliver(channel, msg) {
+  const c = channel.config;
+  switch (channel.type) {
+    case 'email':
+      return sendMail({ host: c.host, port: c.port, secure: !!c.secure, user: c.user, pass: c.pass }, { from: c.from, to: c.to, subject: msg.title, text: msg.body });
+    case 'ntfy':
+      return fetch(`${trimSlash(c.url)}/${encodeURIComponent(c.topic)}`, {
+        method: 'POST',
+        body: msg.body,
+        headers: { Title: encodeURIComponent(msg.title), 'X-Title': msg.title.replace(/[^\x20-\x7e]/g, ''), Tags: 'calendar', ...(c.token ? { Authorization: `Bearer ${c.token}` } : {}) },
+        signal: AbortSignal.timeout(15000),
+      }).then((r) => { if (!r.ok) throw new Error(`ntfy answered ${r.status}`); });
+    case 'discord':
+      return post(c.webhook, { username: 'Tally', embeds: [{ title: msg.title, description: msg.body.slice(0, 4000), color: 0x3d6fd6 }] });
+    case 'slack':
+      return post(c.webhook, { text: `*${msg.title}*\n${msg.body}` });
+    case 'telegram':
+      return post(`https://api.telegram.org/bot${c.token}/sendMessage`, { chat_id: c.chat_id, text: `${msg.title}\n\n${msg.body}` });
+    case 'gotify':
+      return post(`${trimSlash(c.url)}/message`, { title: msg.title, message: msg.body, priority: 5 }, { 'X-Gotify-Key': c.token });
+    case 'pushover':
+      return post('https://api.pushover.net/1/messages.json', { token: c.token, user: c.user, title: msg.title, message: msg.body });
+    case 'webhook':
+      return post(c.url, { title: msg.title, message: msg.body, items: msg.items }, c.header ? { Authorization: c.header } : {});
+    default:
+      throw new Error(`Unknown channel type ${channel.type}`);
+  }
+}
+
+export function userChannels(db, userId, onlyEnabled = true) {
+  return db.prepare(`SELECT * FROM channels WHERE user_id = ? ${onlyEnabled ? 'AND enabled = 1' : ''}`).all(userId)
+    .map((r) => ({ ...plain(r), config: JSON.parse(r.config || '{}') }));
+}
+
+function money(amount, currency) {
+  try {
+    return new Intl.NumberFormat('en', { style: 'currency', currency }).format(amount);
+  } catch {
+    return `${amount.toFixed(2)} ${currency}`;
+  }
+}
+
+function when(days) {
+  if (days === 0) return 'today';
+  if (days === 1) return 'tomorrow';
+  return `in ${days} days`;
+}
+
+/**
+ * Work out which reminders are due for a user today. Each subscription gets at
+ * most one payment reminder per billing date (tracked in last_notified).
+ */
+const sentKeys = (s) => (s.last_notified || '').split(' ').filter(Boolean);
+const wasSent = (s, key) => sentKeys(s).includes(key);
+
+export function dueReminders(db, userId, today) {
+  const items = [];
+  for (const s of listSubscriptions(db, userId, today)) {
+    if (s.status !== 'active' || !s.notify) continue;
+    const key = s.next_payment;
+    if (s.next_payment && s.days_until >= 0 && s.days_until <= s.notify_days && !wasSent(s, key)) {
+      items.push({ id: s.id, kind: 'payment', key, line: `${s.name}: ${money(s.price, s.currency)} ${when(s.days_until)} (${s.next_payment})` });
+    } else if (s.flags.includes('overdue') && !wasSent(s, `overdue:${key}`)) {
+      items.push({ id: s.id, kind: 'overdue', key: `overdue:${key}`, line: `${s.name}: ${money(s.price, s.currency)} was due ${s.next_payment}` });
+    }
+    if (s.trial_end && s.trial_days >= 0 && s.trial_days <= s.notify_days && !wasSent(s, `trial:${s.trial_end}`)) {
+      items.push({ id: s.id, kind: 'trial', key: `trial:${s.trial_end}`, line: `${s.name}: free trial ends ${when(s.trial_days)} (${s.trial_end})` });
+    }
+  }
+  return items;
+}
+
+export async function runReminders(db, { today = D.today(), log = console } = {}) {
+  const users = db.prepare('SELECT id FROM users').all();
+  const get = db.prepare('SELECT last_notified FROM subscriptions WHERE id = ?');
+  const set = db.prepare('UPDATE subscriptions SET last_notified = ? WHERE id = ?');
+  const mark = (key, sid) => {
+    const keys = sentKeys(get.get(sid) || {}).filter((k) => k !== key);
+    keys.push(key);
+    set.run(keys.slice(-8).join(' '), sid);
+  };
+  for (const { id } of users) {
+    try {
+      rollForward(db, id, today);
+      const channels = userChannels(db, id);
+      if (!channels.length) continue;
+      const items = dueReminders(db, id, today);
+      if (!items.length) continue;
+      const title = items.length === 1 ? 'Tally: 1 reminder' : `Tally: ${items.length} reminders`;
+      const body = items.map((i) => `• ${i.line}`).join('\n');
+      const results = await Promise.allSettled(channels.map((c) => deliver(c, { title, body, items: items.map(({ id: sid, kind, line }) => ({ subscription_id: sid, kind, text: line })) })));
+      results.forEach((r, i) => { if (r.status === 'rejected') log.warn(`Reminder via ${channels[i].type} failed: ${r.reason?.message}`); });
+      if (results.some((r) => r.status === 'fulfilled')) for (const i of items) mark(i.key, i.id);
+    } catch (err) {
+      log.error(`Reminders for user ${id} failed:`, err);
+    }
+  }
+}
+
+export function startScheduler(db, { intervalMs = 60 * 60000, log = console } = {}) {
+  const tick = () => runReminders(db, { log }).catch((e) => log.error('Reminder job failed:', e));
+  const first = setTimeout(tick, 15000);
+  const timer = setInterval(tick, intervalMs);
+  first.unref();
+  timer.unref();
+  return () => { clearTimeout(first); clearInterval(timer); };
+}

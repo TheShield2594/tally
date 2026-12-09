@@ -60,6 +60,11 @@ export function rollForward(db, userId, today) {
   });
 }
 
+/** Whether a one-time purchase has already been paid. */
+export function isPaidOnce(db, sub) {
+  return sub.interval_unit === 'once' && !!db.prepare('SELECT 1 FROM payments WHERE subscription_id = ?').get(sub.id);
+}
+
 /** Log the due payment of a manually renewed subscription and move it on one cycle. */
 export function markPaid(db, sub, today) {
   const paidOn = sub.next_payment || today;
@@ -85,6 +90,7 @@ export function decorate(db, sub, rates, today) {
   s.yearly_cost = round2(monthly * 12);
   s.price_main = round2(toMain(s.price, s.currency, rates));
   s.days_until = s.next_payment ? D.diffDays(today, s.next_payment) : null;
+  s.paid = !recurring && isPaidOnce(db, s);
 
   const change = lastPriceChange(db, s.id);
   s.last_price_change = change ? plain(change) : null;
@@ -144,7 +150,9 @@ export function schedule(subs, from, to) {
   const out = [];
   for (const s of subs) {
     if (s.status !== 'active' || !s.next_payment) continue;
-    const end = s.cancel_at && s.cancel_at < to ? D.addDays(s.cancel_at, -1) : to;
+    if (s.paid) continue; // a one-time purchase that's already paid
+    // A planned cancellation stops payments from that day on.
+    const end = s.cancel_at && s.cancel_at <= to ? D.addDays(s.cancel_at, -1) : to;
     const dates = s.interval_unit === 'once'
       ? (s.next_payment >= from && s.next_payment <= end ? [s.next_payment] : [])
       : D.occurrences(s.next_payment, s.interval_unit, s.interval_count, s.billing_day, from, end, 400);

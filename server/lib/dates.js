@@ -8,7 +8,8 @@ export function isIsoDate(s) {
   const m = ISO.exec(s);
   if (!m) return false;
   const [y, mo, d] = [+m[1], +m[2], +m[3]];
-  return mo >= 1 && mo <= 12 && d >= 1 && d <= daysInMonth(y, mo);
+  // Years before 1000 aren't billing dates, and Date.UTC misreads years 0–99.
+  return y >= 1000 && mo >= 1 && mo <= 12 && d >= 1 && d <= daysInMonth(y, mo);
 }
 
 export function parse(s) {

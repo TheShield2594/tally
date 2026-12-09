@@ -103,7 +103,7 @@ export function openDetail(ctx, id) {
 
       const actions = [];
       if (s.status === 'active') {
-        if (s.flags.includes('overdue') || !s.auto_renew) actions.push(act('Mark as paid', async () => { await api.post(`/api/subscriptions/${s.id}/pay`); toast('Payment logged'); done(); }, 'btn-primary', 'check'));
+        if ((s.flags.includes('overdue') || !s.auto_renew) && !s.paid) actions.push(act('Mark as paid', async () => { await api.post(`/api/subscriptions/${s.id}/pay`); toast('Payment logged'); done(); }, 'btn-primary', 'check'));
         actions.push(act('Edit', async () => { if (await openForm(ctx, s)) done(); }, 'btn-ghost', 'edit'));
         actions.push(act('Cancel', async () => { if (await cancelDialog(s)) done(); }, 'btn-ghost', 'x'));
       } else {

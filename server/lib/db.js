@@ -137,6 +137,9 @@ const MIGRATIONS = [
   );
   CREATE INDEX push_user ON push_subscriptions(user_id);
   `,
+  `
+  CREATE INDEX payments_sub_date ON payments(subscription_id, paid_on);
+  `,
 ];
 
 export function openDatabase(file) {

@@ -189,3 +189,14 @@ test('CSV export guards against spreadsheet formulas and imports back', async ()
   assert.equal(s.name, 'Paper, daily');
   assert.equal(s.category_name, 'News');
 });
+
+test('an exported CSV imports back with the original names', async () => {
+  const csv = (await alex.get('/api/export.csv')).data;
+  const c = srv.client();
+  await alex.post('/api/admin/users', { username: 'csvtrip', password: 'password123' });
+  await c.post('/api/auth/login', { username: 'csvtrip', password: 'password123' });
+  const r = await c.post('/api/import/csv', csv, { raw: true, headers: { 'Content-Type': 'text/csv' } });
+  assert.equal(r.status, 200);
+  const names = (await c.get('/api/subscriptions')).data.subscriptions.map((x) => x.name);
+  assert.ok(names.includes('=HYPERLINK("x")'), names.join(' | '));
+});

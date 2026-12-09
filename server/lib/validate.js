@@ -19,7 +19,8 @@ export const num = (v, field, { min = -Infinity, max = Infinity, required = fals
     if (required) throw bad(`${field} is required`, { field });
     return null;
   }
-  const n = typeof v === 'number' ? v : Number(String(v).replace(',', '.'));
+  if (typeof v === 'string' ? !v.trim() : typeof v !== 'number') throw bad(`${field} must be a number`, { field });
+  const n = typeof v === 'number' ? v : Number(v.replace(',', '.'));
   if (!Number.isFinite(n)) throw bad(`${field} must be a number`, { field });
   if (integer && !Number.isInteger(n)) throw bad(`${field} must be a whole number`, { field });
   if (n < min || n > max) throw bad(`${field} must be between ${min} and ${max}`, { field });

@@ -33,7 +33,11 @@ export class Router {
       pathMatched = true;
       if (r.method !== method) continue;
       const params = {};
-      r.keys.forEach((k, i) => (params[k] = decodeURIComponent(m[i + 1])));
+      try {
+        r.keys.forEach((k, i) => (params[k] = decodeURIComponent(m[i + 1])));
+      } catch {
+        throw bad('Invalid characters in the address');
+      }
       return { route: r, params };
     }
     return pathMatched ? { methodNotAllowed: true } : null;
@@ -46,7 +50,12 @@ export function parseCookies(header = '') {
     const i = part.indexOf('=');
     if (i < 0) continue;
     const k = part.slice(0, i).trim();
-    if (k) out[k] = decodeURIComponent(part.slice(i + 1).trim());
+    if (!k) continue;
+    try {
+      out[k] = decodeURIComponent(part.slice(i + 1).trim());
+    } catch {
+      // Ignore a malformed cookie rather than failing the whole request.
+    }
   }
   return out;
 }
@@ -55,11 +64,14 @@ export function readBody(req, limit) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let size = 0;
+    let tooLarge = false;
     req.on('data', (c) => {
+      if (tooLarge) return; // discard the rest; the 413 response closes the connection
       size += c.length;
       if (size > limit) {
+        tooLarge = true;
+        chunks.length = 0;
         reject(new HttpError(413, 'Upload is too large'));
-        req.destroy();
         return;
       }
       chunks.push(c);
@@ -117,12 +129,21 @@ export function serveFile(res, root, rel, { cache = 'no-cache', fallback } = {})
   if (!stat || !stat.isFile()) {
     return fallback ? serveFile(res, root, fallback, { cache: 'no-cache' }) : false;
   }
+  // Open the file before answering, so a file removed in the meantime is a 404.
+  let fd;
+  try {
+    fd = fs.openSync(full, 'r');
+  } catch {
+    return fallback ? serveFile(res, root, fallback, { cache: 'no-cache' }) : false;
+  }
   res.writeHead(200, {
     ...SECURITY_HEADERS,
     'Content-Type': MIME[path.extname(full).toLowerCase()] || 'application/octet-stream',
     'Content-Length': stat.size,
     'Cache-Control': cache,
   });
-  fs.createReadStream(full).pipe(res);
+  const stream = fs.createReadStream(null, { fd });
+  stream.on('error', () => res.destroy());
+  stream.pipe(res);
   return true;
 }

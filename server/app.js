@@ -283,6 +283,7 @@ export function createApp({
     if (dateChanged && s.auto_renew && s.interval_unit !== 'once') {
       let guard = 0;
       while (s.next_payment < today() && guard++ < 50000) s.next_payment = D.nextCycle(s.next_payment, s.interval_unit, s.interval_count, s.billing_day);
+      if (s.next_payment < today()) throw bad('Next payment is too far in the past', { field: 'next_payment' });
     }
     ensureCurrency(userId, s.currency);
     return s;
@@ -295,12 +296,13 @@ export function createApp({
 
   r.post('/api/subscriptions', ({ user, body }) => {
     const s = readSub(body, user.id);
+    if (body.status === 'cancelled') {
+      s.status = 'cancelled';
+      s.cancelled_at = v.date(body.cancelled_at, 'Cancelled on') || today();
+    }
     const cols = Object.keys(s);
     const { lastInsertRowid } = db.prepare(`INSERT INTO subscriptions (user_id, ${cols.join(', ')}) VALUES (?, ${cols.map(() => '?').join(', ')})`)
       .run(user.id, ...cols.map((c) => s[c]));
-    if (body.status === 'cancelled') {
-      db.prepare(`UPDATE subscriptions SET status = 'cancelled', cancelled_at = ? WHERE id = ?`).run(v.date(body.cancelled_at, 'Cancelled on') || today(), lastInsertRowid);
-    }
     domain.rollForward(db, user.id, today());
     return { subscription: subOut(Number(lastInsertRowid), user) };
   });
@@ -309,6 +311,7 @@ export function createApp({
 
   r.get('/api/subscriptions/:id', ({ user, params }) => {
     getSub(params.id, user.id);
+    domain.rollForward(db, user.id, today());
     const s = subOut(Number(params.id), user);
     s.payments = db.prepare('SELECT paid_on, amount, currency FROM payments WHERE subscription_id = ? ORDER BY paid_on DESC LIMIT 24').all(s.id).map(plain);
     s.price_history = db.prepare('SELECT old_price, new_price, changed_on FROM price_changes WHERE subscription_id = ? ORDER BY changed_on DESC, id DESC').all(s.id).map(plain);
@@ -339,15 +342,21 @@ export function createApp({
   });
 
   r.post('/api/subscriptions/:id/pay', ({ user, params }) => {
+    getSub(params.id, user.id);
+    domain.rollForward(db, user.id, today());
     const s = getSub(params.id, user.id);
     if (s.status !== 'active') throw bad('This subscription is cancelled');
+    if (s.interval_unit === 'once' && domain.isPaidOnce(db, s)) throw bad('This purchase is already paid');
     domain.markPaid(db, s, today());
     return { subscription: subOut(s.id, user) };
   });
 
   r.post('/api/subscriptions/:id/cancel', ({ user, params, body }) => {
-    const s = getSub(params.id, user.id);
     const on = v.date(body.date, 'Date') || today();
+    getSub(params.id, user.id);
+    // Log automatic renewals that were already due, so cancelling doesn't drop them.
+    domain.rollForward(db, user.id, today());
+    const s = getSub(params.id, user.id);
     if (on > today()) {
       db.prepare(`UPDATE subscriptions SET cancel_at = ?, updated_at = datetime('now') WHERE id = ?`).run(on, s.id);
     } else {
@@ -368,7 +377,8 @@ export function createApp({
       let guard = 0;
       while (next < today() && guard++ < 5000) next = D.nextCycle(next, s.interval_unit, s.interval_count, s.billing_day);
     }
-    db.prepare(`UPDATE subscriptions SET status = 'active', cancelled_at = NULL, cancel_at = NULL, next_payment = ?, updated_at = datetime('now') WHERE id = ?`).run(next, s.id);
+    const billingDay = body.next_payment ? Number(next.slice(8, 10)) : s.billing_day;
+    db.prepare(`UPDATE subscriptions SET status = 'active', cancelled_at = NULL, cancel_at = NULL, next_payment = ?, billing_day = ?, updated_at = datetime('now') WHERE id = ?`).run(next, billingDay, s.id);
     return { subscription: subOut(s.id, user) };
   });
 
@@ -390,7 +400,12 @@ export function createApp({
     if (!type) throw bad('Use a PNG, JPEG, GIF or WebP image');
     const name = `${crypto.randomBytes(12).toString('hex')}.${type.ext}`;
     fs.writeFileSync(path.join(logoDir, name), buf);
-    db.prepare('UPDATE subscriptions SET logo = ? WHERE id = ?').run(name, s.id);
+    // The subscription may have been deleted (and its id reused) while the upload was arriving.
+    const { changes } = db.prepare('UPDATE subscriptions SET logo = ? WHERE id = ? AND user_id = ? AND created_at = ?').run(name, s.id, user.id, s.created_at);
+    if (!changes) {
+      removeLogoFile(name);
+      throw notFound('Subscription not found');
+    }
     removeLogoFile(s.logo);
     return { logo: name };
   }, { raw: true, demoBlocked: true });
@@ -466,6 +481,7 @@ export function createApp({
     const code = v.currencyCode(params.code);
     if (code === user.main_currency) throw bad('You can’t remove your main currency');
     if (db.prepare('SELECT 1 FROM subscriptions WHERE user_id = ? AND currency = ?').get(user.id, code)) throw bad('Subscriptions still use this currency');
+    if (db.prepare('SELECT 1 FROM payments WHERE user_id = ? AND currency = ?').get(user.id, code)) throw bad('Past payments use this currency, so its rate is still needed');
     db.prepare('DELETE FROM currencies WHERE user_id = ? AND code = ?').run(user.id, code);
     return { ok: true };
   });
@@ -697,6 +713,7 @@ export function createApp({
     if (route.opts.demoBlocked && isDemoUser(user)) return send(res, 403, { error: 'That’s turned off in the demo.' });
 
     const body = route.opts.raw || req.method === 'GET' ? {} : await readJson(req, 20_000_000);
+    if (body === null || typeof body !== 'object' || Array.isArray(body)) return send(res, 400, { error: 'Request body must be a JSON object' });
     const result = await route.handler({ req, res, params, query: url.searchParams, body, user });
     if (res.writableEnded) return;
     if (result && result.__raw !== undefined) return send(res, 200, result.__raw, result.headers);
@@ -705,7 +722,8 @@ export function createApp({
 
   function fail(res, err) {
     if (res.headersSent) return res.end();
-    if (err instanceof HttpError) return send(res, err.status, { error: err.message, ...(err.details || {}) });
+    // After a too-large upload, close the connection once the 413 has been sent.
+    if (err instanceof HttpError) return send(res, err.status, { error: err.message, ...(err.details || {}) }, err.status === 413 ? { Connection: 'close' } : {});
     console.error(err);
     send(res, 500, { error: 'Something went wrong on the server' });
   }

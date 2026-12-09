@@ -170,3 +170,21 @@ test('restoring a backup from another main currency converts its rates', async (
   const eur = (await d.get('/api/currencies')).data.items.find((x) => x.code === 'EUR');
   assert.ok(Math.abs(eur.rate - 1 / 1.1) < 1e-9, String(eur.rate));
 });
+
+test('totals are summed before rounding', async () => {
+  const k = srv.client();
+  await c.post('/api/admin/users', { username: 'yearly', password: 'password123' });
+  await k.post('/api/auth/login', { username: 'yearly', password: 'password123' });
+  for (let i = 0; i < 3; i++) {
+    await k.post('/api/subscriptions', { name: `Yearly ${i}`, price: 100, currency: 'USD', next_payment: '2026-09-01', interval_unit: 'year' });
+  }
+  const d = (await k.get('/api/dashboard')).data;
+  assert.equal(d.yearly_total, 300);
+});
+
+test('daily and weekly schedules reach far-apart dates directly', async () => {
+  const D = await import('../server/lib/dates.js');
+  assert.equal(D.firstAfter('2200-01-01', '2026-01-01', 'day', 1), '2026-01-02');
+  assert.equal(D.firstAfter('2026-03-01', '2026-01-10', 'week', 2), '2026-01-18');
+  assert.equal(D.firstAfter('2026-01-08', '2026-01-08', 'week', 1), '2026-01-15');
+});

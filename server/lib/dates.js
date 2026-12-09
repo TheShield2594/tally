@@ -96,6 +96,12 @@ export function prevCycle(s, unit, count = 1, anchorDay) {
 
 /** The first billing date strictly after `after`, on the schedule that passes through `known`. */
 export function firstAfter(known, after, unit, count, anchorDay) {
+  if (unit === 'day' || unit === 'week') {
+    // Fixed-length cycles: jump straight there, however far apart the dates are.
+    const step = Math.max(1, count | 0) * (unit === 'week' ? 7 : 1);
+    const k = Math.floor(diffDays(known, after) / step) + 1;
+    return addDays(known, k * step);
+  }
   let cur = known;
   let guard = 0;
   while (cur > after && guard++ < 50000) cur = prevCycle(cur, unit, count, anchorDay);

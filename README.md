@@ -149,7 +149,7 @@ curl -H "Authorization: Bearer tly_..." http://localhost:8080/api/subscriptions
 
 ```bash
 npm run dev     # restarts on changes
-npm test        # 60 tests: billing math, API, permissions, imports, reminders, email, 2FA, push encryption, demo mode
+npm test        # 62 tests: billing math, API, permissions, imports, reminders, email, 2FA, push encryption, demo mode
 ```
 
 The server is plain Node.js (`node:http` and the built-in `node:sqlite`) in `server/`. The interface is HTML, CSS and JavaScript modules in `public/`, with no build step. Colors are defined once at the top of `public/app.css`.

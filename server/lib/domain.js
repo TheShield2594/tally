@@ -6,6 +6,8 @@ export const COLORS = ['blue', 'lavender', 'mint', 'gray', 'peach', 'rose'];
 const PRICE_UP_WINDOW_DAYS = 90;
 const SOON_DAYS = 7;
 
+const exact = (s) => s.monthly_exact ?? s.monthly_cost;
+
 export function round2(n) {
   return Math.round((n + Number.EPSILON) * 100) / 100;
 }
@@ -88,6 +90,8 @@ export function decorate(db, sub, rates, today) {
   const monthly = recurring ? toMain(monthlyCost(s), s.currency, rates) : 0;
   s.monthly_cost = round2(monthly);
   s.yearly_cost = round2(monthly * 12);
+  // Unrounded, for totals: summing rounded per-item costs drifts (100/year shows as 99.96).
+  Object.defineProperty(s, 'monthly_exact', { value: monthly, enumerable: false });
   s.price_main = round2(toMain(s.price, s.currency, rates));
   s.days_until = s.next_payment ? D.diffDays(today, s.next_payment) : null;
   s.paid = !recurring && isPaidOnce(db, s);
@@ -132,7 +136,7 @@ export function savings(subs, today) {
     if (s.status !== 'cancelled' || !s.cancelled_at) continue;
     if (s.interval_unit === 'once') continue;
     const cost = monthlyCost(s);
-    monthly += s.price ? s.monthly_cost : 0;
+    monthly += s.price ? exact(s) : 0;
     const from = s.cancelled_at > yearStart ? s.cancelled_at : yearStart;
     // The first payment that would have been taken after cancelling.
     const first = D.firstAfter(s.next_payment || s.cancelled_at, s.cancelled_at, s.interval_unit, s.interval_count, s.billing_day);
@@ -171,7 +175,7 @@ export function dashboard(db, user, today) {
   const monthStart = D.startOfMonth(today);
   const monthEnd = D.endOfMonth(today);
 
-  const monthlyTotal = active.reduce((a, s) => a + s.monthly_cost, 0);
+  const monthlyTotal = active.reduce((a, s) => a + exact(s), 0);
   const paidThisMonth = db.prepare('SELECT amount, currency FROM payments WHERE user_id = ? AND paid_on BETWEEN ? AND ?')
     .all(user.id, monthStart, monthEnd)
     .reduce((a, p) => a + toMain(p.amount, p.currency, rates), 0);
@@ -215,7 +219,7 @@ export function stats(db, user, today) {
     for (const s of active) {
       const k = s[key] ?? 0;
       const entry = map.get(k) || { id: k || null, name: s[label] || null, color: colorKey ? s[colorKey] : null, monthly: 0, count: 0 };
-      entry.monthly += s.monthly_cost;
+      entry.monthly += exact(s);
       entry.count++;
       map.set(k, entry);
     }
@@ -242,7 +246,7 @@ export function stats(db, user, today) {
 
   return {
     currency: user.main_currency,
-    monthly_total: round2(active.reduce((a, s) => a + s.monthly_cost, 0)),
+    monthly_total: round2(active.reduce((a, s) => a + exact(s), 0)),
     by_category: group('category_id', 'category_name', 'category_color'),
     by_member: group('member_id', 'member_name'),
     by_payment_method: group('payment_method_id', 'payment_method_name'),

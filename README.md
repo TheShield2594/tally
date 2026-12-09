@@ -18,9 +18,11 @@ Tally is a new app written from scratch. It doesn't use code from other subscrip
 - **Free trials** and **planned cancellations**, with reminders.
 - **Calendar** month view, and a private iCalendar feed for Apple Calendar, Google Calendar or Outlook.
 - **Insights.** Spending by month (logged and expected), by category, by person and by payment method; most expensive subscriptions.
-- **Reminders** by email (SMTP), ntfy, Discord, Slack/Mattermost, Telegram, Gotify, Pushover or any JSON webhook.
+- **Reminders** as browser notifications (desktop and phone, no third-party service to set up), or by email (SMTP), ntfy, Discord, Slack/Mattermost, Telegram, Gotify, Pushover or any JSON webhook.
 - **Several currencies**, with rates fetched from Frankfurter (no key needed) or set by hand.
 - **Households**: track who pays for what. **Several users**, each with their own data.
+- **Two-factor sign-in** with any authenticator app (QR code setup, one-time recovery codes).
+- **Demo mode** with a shared `demo` / `demo` account and sample data that resets itself.
 - **Import and export**: Wallos database, Tally JSON backup, CSV.
 - **API keys** for scripts and home automation.
 - **Light and dark themes**, keyboard friendly (`n` adds a subscription), installable as an app on phones and desktops.
@@ -58,6 +60,16 @@ docker compose up -d
 
 Open http://localhost:8080 and create the first account. It becomes the admin.
 
+### Demo
+
+Run a public demo with `DEMO=1`. The sign-in page offers a **Try the demo** button, and anyone can sign in with **demo** / **demo**.
+
+```bash
+docker run -d -p 8080:8080 -e DEMO=1 tally
+```
+
+The demo account is filled with realistic sample data: overdue and upcoming bills, a free trial, a price rise, cancelled subscriptions and a year of payment history. It's rebuilt every hour (`DEMO_RESET_MINUTES`), and anything that sends messages, uploads files, reaches other servers or changes how the account signs in is turned off. Sign-ups are closed. Don't keep real data on a demo server.
+
 ### Without Docker
 
 Needs Node.js 22.13 or newer. There are no packages to install.
@@ -76,7 +88,30 @@ npm start
 | `TZ` | system | Time zone for "today", renewals and reminders. |
 | `TRUST_PROXY` | off | Set to `1` behind a reverse proxy that terminates HTTPS, so cookies are marked secure and sign-in limits use the real client address. |
 | `REMINDERS` | on | Set to `off` to stop the hourly reminder job. |
+| `DEMO` | off | Set to `1` to run a public demo (see [Demo](#demo)). |
+| `DEMO_RESET_MINUTES` | `60` | How often the demo data is rebuilt. |
+| `PUSH_CONTACT` | project URL | A `mailto:` or `https://` address push services can use to reach the server's operator. |
 | `RATES_URL` | `https://api.frankfurter.dev/v1` | Exchange-rate service (Frankfurter-compatible). |
+
+## Browser notifications
+
+Open **Settings → Reminders → Turn on notifications** in each browser or phone you want reminders on. Then turn on **Remind me** for the subscriptions you care about. Tally checks once an hour.
+
+- Notifications need a secure connection: serve Tally over **https** (or use it on localhost).
+- On iPhone and iPad (iOS 16.4 or later), add Tally to the Home Screen first (Share → Add to Home Screen), then turn notifications on from the Home Screen app.
+- No account with Google, Apple or Mozilla is needed. Tally creates its own signing keys on first start and sends reminders encrypted, so the browser's push service can't read them.
+
+## Two-factor sign-in
+
+Turn it on under **Settings → Account**: scan the QR code with an authenticator app (1Password, Google Authenticator, Authy, Microsoft Authenticator and so on), enter a code, and save the ten recovery codes. Each recovery code works once if you lose your phone.
+
+If someone is locked out, an admin can reset their two-factor sign-in under **Settings → Users**. If the admin is the one locked out, run this where Tally is installed:
+
+```bash
+docker exec tally node server/cli.js reset-2fa <username>
+```
+
+`node server/cli.js reset-password <username> <new password>` sets a new password the same way.
 
 ## Moving from Wallos
 
@@ -108,7 +143,7 @@ curl -H "Authorization: Bearer tly_..." http://localhost:8080/api/subscriptions
 
 ```bash
 npm run dev     # restarts on changes
-npm test        # 30 tests: billing math, API, permissions, imports, reminders, email
+npm test        # 42 tests: billing math, API, permissions, imports, reminders, email, 2FA, push encryption, demo mode
 ```
 
 The server is plain Node.js (`node:http` and the built-in `node:sqlite`) in `server/`. The interface is HTML, CSS and JavaScript modules in `public/`, with no build step. Colors are defined once at the top of `public/app.css`.

@@ -67,6 +67,7 @@ function buildShell() {
       h('a', { class: 'brand', href: '#/', 'aria-label': 'Tally home' }, logo(30), h('span', { class: 'wordmark' }, 'Tally')),
       h('nav', { class: 'tabs', 'aria-label': 'Main' }, NAV.map(([key, label, ic, href]) => h('a', { href, dataset: { key } }, icon(ic, 18), h('span', label)))),
       h('div', { class: 'topbar-end' },
+        ctx.user?.demo ? h('span', { class: 'demo-pill', title: 'Sample data. It resets every hour.' }, 'Demo') : null,
         h('button', { class: 'btn btn-primary hide-sm', onclick: add }, icon('plus', 18), 'Add subscription'),
         h('a', { class: 'icon-btn', href: '#/settings', 'aria-label': 'Settings', dataset: { key: 'settings' } }, icon('settings')))),
     content,

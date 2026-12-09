@@ -11,6 +11,10 @@ import * as v from './lib/validate.js';
 import { CHANNEL_TYPES, redactConfig, deliver, userChannels } from './lib/notify.js';
 import { exportJson, exportCsv, importJson, importWallos, importCsv } from './lib/transfer.js';
 import { buildIcs } from './lib/ics.js';
+import * as totp from './lib/totp.js';
+import { qrSvg } from './lib/qr.js';
+import { vapidKeys, isAllowedEndpoint, pushToUser, userPushSubscriptions } from './lib/webpush.js';
+import { seedDemo, DEMO_USERNAME } from './lib/demo.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC = path.join(ROOT, '..', 'public');
@@ -22,11 +26,19 @@ const DEFAULT_CATEGORIES = [
 ];
 const DEFAULT_PAYMENT_METHODS = ['Credit card', 'Debit card', 'PayPal', 'Bank transfer'];
 
-export function createApp({ dataDir, dbFile, today = () => D.today(), trustProxy = false, ratesUrl = 'https://api.frankfurter.dev/v1' } = {}) {
+export function createApp({
+  dataDir, dbFile, today = () => D.today(), trustProxy = false, ratesUrl = 'https://api.frankfurter.dev/v1',
+  demo = false, pushSubject = 'https://github.com/TheShield2594/tally', pushAllowAnyEndpoint = false,
+} = {}) {
   const db = openDatabase(dbFile ?? path.join(dataDir, 'tally.db'));
   const logoDir = path.join(dataDir ?? path.dirname(dbFile), 'logos');
   fs.mkdirSync(logoDir, { recursive: true });
   const loginLimiter = new auth.RateLimiter({ max: 10, windowMs: 15 * 60000 });
+  const codeLimiter = new auth.RateLimiter({ max: 6, windowMs: 15 * 60000 });
+  const pending2fa = new Map(); // short-lived tickets between the password and code steps
+  const push = { keys: vapidKeys(db), subject: pushSubject, allowAny: pushAllowAnyEndpoint };
+  const isDemoUser = (u) => demo && u?.username === DEMO_USERNAME;
+  const userOut = (u) => ({ ...auth.publicUser(u), demo: isDemoUser(u) });
   const r = new Router();
 
   // ---------- helpers ----------
@@ -55,10 +67,10 @@ export function createApp({ dataDir, dbFile, today = () => D.today(), trustProxy
     DEFAULT_PAYMENT_METHODS.forEach((name, i) => db.prepare('INSERT INTO payment_methods (user_id, name, sort) VALUES (?, ?, ?)').run(userId, name, i));
   };
 
-  const createUser = ({ username, password, isAdmin, mainCurrency = 'USD' }) => {
+  const createUser = ({ username, password, isAdmin, mainCurrency = 'USD', allowShortPassword = false }) => {
     const name = v.str(username, 'Username', { required: true, min: 2, max: 40 });
     if (!/^[\w.@-]+$/.test(name)) throw bad('Username can use letters, numbers, dots, dashes and underscores', { field: 'username' });
-    if (typeof password !== 'string' || password.length < 8) throw bad('Password needs at least 8 characters', { field: 'password' });
+    if (typeof password !== 'string' || (password.length < 8 && !allowShortPassword)) throw bad('Password needs at least 8 characters', { field: 'password' });
     if (password.length > 200) throw bad('Password is too long', { field: 'password' });
     const currency = v.currencyCode(mainCurrency, 'Main currency');
     if (db.prepare('SELECT 1 FROM users WHERE username = ?').get(name)) throw bad('That username is taken', { field: 'username' });
@@ -80,16 +92,17 @@ export function createApp({ dataDir, dbFile, today = () => D.today(), trustProxy
   // ---------- auth ----------
   r.get('/api/auth/status', () => {
     const users = db.prepare('SELECT COUNT(*) AS n FROM users').get().n;
+    if (demo) return { needs_setup: false, registration_open: false, demo: { username: DEMO_USERNAME, password: DEMO_USERNAME } };
     return { needs_setup: users === 0, registration_open: users === 0 || getSetting(db, 'allow_registration') === '1' };
   }, { public: true });
 
   r.post('/api/auth/register', async ({ req, res, body }) => {
     const users = db.prepare('SELECT COUNT(*) AS n FROM users').get().n;
-    if (users > 0 && getSetting(db, 'allow_registration') !== '1') throw new HttpError(403, 'Sign-ups are closed. Ask an admin for an account.');
+    if (demo || (users > 0 && getSetting(db, 'allow_registration') !== '1')) throw new HttpError(403, 'Sign-ups are closed. Ask an admin for an account.');
     const id = createUser({ username: body.username, password: body.password, isAdmin: users === 0, mainCurrency: body.main_currency || 'USD' });
     const { token, maxAge } = auth.createSession(db, id);
     setSessionCookie(req, res, token, maxAge);
-    return { user: auth.publicUser(plain(db.prepare('SELECT * FROM users WHERE id = ?').get(id))) };
+    return { user: userOut(plain(db.prepare('SELECT * FROM users WHERE id = ?').get(id))) };
   }, { public: true });
 
   r.post('/api/auth/login', ({ req, res, body }) => {
@@ -102,9 +115,55 @@ export function createApp({ dataDir, dbFile, today = () => D.today(), trustProxy
       throw new HttpError(401, 'Wrong username or password');
     }
     loginLimiter.reset(key);
+    if (u.totp_enabled) {
+      const ticket = auth.randomToken();
+      pending2fa.set(ticket, { userId: u.id, expires: Date.now() + 5 * 60000 });
+      for (const [k, t] of pending2fa) if (t.expires < Date.now()) pending2fa.delete(k);
+      return { two_factor: true, ticket };
+    }
     const { token, maxAge } = auth.createSession(db, u.id);
     setSessionCookie(req, res, token, maxAge);
-    return { user: auth.publicUser(u) };
+    return { user: userOut(u) };
+  }, { public: true });
+
+  // Accepts a code from the authenticator app or one of the recovery codes.
+  const checkSecondFactor = (u, code) => {
+    const step = totp.verifyTotp(u.totp_secret, code, { lastStep: u.totp_last_step });
+    if (step != null) {
+      db.prepare('UPDATE users SET totp_last_step = ? WHERE id = ?').run(step, u.id);
+      return 'totp';
+    }
+    const clean = String(code || '').trim().toLowerCase();
+    const hashes = JSON.parse(u.recovery_codes || '[]');
+    const i = hashes.indexOf(auth.sha256(clean));
+    if (clean && i >= 0) {
+      hashes.splice(i, 1);
+      db.prepare('UPDATE users SET recovery_codes = ? WHERE id = ?').run(JSON.stringify(hashes), u.id);
+      return 'recovery';
+    }
+    return null;
+  };
+
+  r.post('/api/auth/login/2fa', ({ req, res, body }) => {
+    const t = pending2fa.get(String(body.ticket || ''));
+    if (!t || t.expires < Date.now()) throw new HttpError(401, 'That sign-in took too long. Start again.');
+    const key = `2fa|${t.userId}`;
+    if (!codeLimiter.check(key)) {
+      pending2fa.delete(body.ticket);
+      throw new HttpError(429, 'Too many wrong codes. Try again in a few minutes.');
+    }
+    const u = plain(db.prepare('SELECT * FROM users WHERE id = ?').get(t.userId));
+    const used = u && checkSecondFactor(u, body.code);
+    if (!used) {
+      codeLimiter.hit(key);
+      throw bad('That code didn’t work', { field: 'code' });
+    }
+    pending2fa.delete(body.ticket);
+    codeLimiter.reset(key);
+    const { token, maxAge } = auth.createSession(db, u.id);
+    setSessionCookie(req, res, token, maxAge);
+    const left = JSON.parse(plain(db.prepare('SELECT recovery_codes FROM users WHERE id = ?').get(u.id)).recovery_codes || '[]').length;
+    return { user: userOut(u), recovery_used: used === 'recovery', recovery_left: left };
   }, { public: true });
 
   r.post('/api/auth/logout', ({ req, res }) => {
@@ -113,7 +172,73 @@ export function createApp({ dataDir, dbFile, today = () => D.today(), trustProxy
     return { ok: true };
   }, { public: true });
 
-  r.get('/api/me', ({ user }) => ({ user: auth.publicUser(user), today: today() }));
+  r.get('/api/me', ({ user }) => ({ user: userOut(user), today: today() }));
+
+  // ---------- two-factor sign-in ----------
+  const requirePassword = (user, password) => {
+    if (!auth.verifyPassword(String(password || ''), user.password_hash)) throw bad('Password is wrong', { field: 'password' });
+  };
+  const newRecoveryCodes = (userId) => {
+    const codes = totp.recoveryCodes();
+    db.prepare('UPDATE users SET recovery_codes = ? WHERE id = ?').run(JSON.stringify(codes.map((c) => auth.sha256(c))), userId);
+    return codes;
+  };
+
+  r.get('/api/settings/2fa', ({ user }) => ({
+    enabled: !!user.totp_enabled,
+    recovery_left: JSON.parse(user.recovery_codes || '[]').length,
+  }));
+  r.post('/api/settings/2fa/setup', ({ user, body }) => {
+    requirePassword(user, body.password);
+    if (user.totp_enabled) throw bad('Two-factor sign-in is already on');
+    const secret = totp.generateSecret();
+    db.prepare('UPDATE users SET totp_pending = ? WHERE id = ?').run(secret, user.id);
+    const url = totp.otpauthUrl({ secret, account: user.username });
+    return { secret, otpauth: url, qr: `data:image/svg+xml;base64,${Buffer.from(qrSvg(url)).toString('base64')}` };
+  }, { demoBlocked: true });
+  r.post('/api/settings/2fa/enable', ({ user, body }) => {
+    if (!user.totp_pending) throw bad('Start the setup again');
+    const step = totp.verifyTotp(user.totp_pending, body.code);
+    if (step == null) throw bad('That code didn’t match. Check the time on your phone and try the newest code.', { field: 'code' });
+    db.prepare('UPDATE users SET totp_secret = totp_pending, totp_pending = NULL, totp_enabled = 1, totp_last_step = ? WHERE id = ?').run(step, user.id);
+    return { recovery_codes: newRecoveryCodes(user.id) };
+  }, { demoBlocked: true });
+  r.post('/api/settings/2fa/disable', ({ user, body }) => {
+    requirePassword(user, body.password);
+    if (!user.totp_enabled) return { ok: true };
+    if (!checkSecondFactor(user, body.code)) throw bad('That code didn’t work', { field: 'code' });
+    db.prepare('UPDATE users SET totp_enabled = 0, totp_secret = NULL, totp_pending = NULL, recovery_codes = NULL, totp_last_step = -1 WHERE id = ?').run(user.id);
+    return { ok: true };
+  }, { demoBlocked: true });
+  r.post('/api/settings/2fa/recovery', ({ user, body }) => {
+    requirePassword(user, body.password);
+    if (!user.totp_enabled) throw bad('Two-factor sign-in is off');
+    return { recovery_codes: newRecoveryCodes(user.id) };
+  }, { demoBlocked: true });
+
+  // ---------- browser notifications ----------
+  r.get('/api/push', ({ user }) => ({ public_key: push.keys.publicKey, devices: userPushSubscriptions(db, user.id).map((s) => ({ id: s.id, endpoint: s.endpoint, label: s.label, created_at: s.created_at })) }));
+  r.post('/api/push/subscribe', ({ user, body }) => {
+    const endpoint = String(body.endpoint || '');
+    if (!isAllowedEndpoint(endpoint, { allowAny: push.allowAny })) throw bad('This browser’s push service isn’t supported');
+    const p256dh = String(body.keys?.p256dh || '');
+    const authKey = String(body.keys?.auth || '');
+    if (!/^[\w-]{80,100}$/.test(p256dh) || !/^[\w-]{16,32}$/.test(authKey)) throw bad('Subscription keys are missing');
+    const label = v.str(body.label, 'Label', { max: 80 });
+    db.prepare(`INSERT INTO push_subscriptions (user_id, endpoint, p256dh, auth, label) VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(endpoint) DO UPDATE SET user_id = excluded.user_id, p256dh = excluded.p256dh, auth = excluded.auth, label = excluded.label`).run(user.id, endpoint, p256dh, authKey, label);
+    return { ok: true };
+  }, { demoBlocked: true });
+  r.post('/api/push/unsubscribe', ({ user, body }) => {
+    db.prepare('DELETE FROM push_subscriptions WHERE user_id = ? AND (endpoint = ? OR id = ?)').run(user.id, String(body.endpoint || ''), Number(body.id) || 0);
+    return { ok: true };
+  });
+  r.post('/api/push/test', async ({ user }) => {
+    const result = await pushToUser(db, user.id, { title: 'Tally', body: 'Notifications are working. Reminders will show up like this.', url: '/#/' }, push);
+    if (!result.total) throw bad('Turn on notifications in this browser first');
+    if (!result.sent) throw new HttpError(502, `Sending failed: ${result.failed[0]}`);
+    return result;
+  }, { demoBlocked: true });
 
   // ---------- subscriptions ----------
   // Validators report the label people see; the form needs the input name.
@@ -268,7 +393,7 @@ export function createApp({ dataDir, dbFile, today = () => D.today(), trustProxy
     db.prepare('UPDATE subscriptions SET logo = ? WHERE id = ?').run(name, s.id);
     removeLogoFile(s.logo);
     return { logo: name };
-  }, { raw: true });
+  }, { raw: true, demoBlocked: true });
 
   r.delete('/api/subscriptions/:id/logo', ({ user, params }) => {
     const s = getSub(params.id, user.id);
@@ -361,7 +486,7 @@ export function createApp({ dataDir, dbFile, today = () => D.today(), trustProxy
     }
     setSetting(db, `rates_updated:${user.id}`, new Date().toISOString());
     return { updated, missing: codes.filter((c) => !(c in (data.rates || {}))) };
-  });
+  }, { demoBlocked: true });
 
   // ---------- settings ----------
   r.put('/api/settings', ({ user, body }) => {
@@ -378,7 +503,7 @@ export function createApp({ dataDir, dbFile, today = () => D.today(), trustProxy
       }
       db.prepare('UPDATE users SET theme = ?, budget = ?, main_currency = ? WHERE id = ?').run(theme, budget || null, main, user.id);
     });
-    return { user: auth.publicUser(plain(db.prepare('SELECT * FROM users WHERE id = ?').get(user.id))) };
+    return { user: userOut(plain(db.prepare('SELECT * FROM users WHERE id = ?').get(user.id))) };
   });
 
   r.post('/api/settings/password', ({ user, body }) => {
@@ -386,13 +511,13 @@ export function createApp({ dataDir, dbFile, today = () => D.today(), trustProxy
     if (typeof body.password !== 'string' || body.password.length < 8) throw bad('New password needs at least 8 characters', { field: 'password' });
     db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(auth.hashPassword(body.password), user.id);
     return { ok: true };
-  });
+  }, { demoBlocked: true });
 
   r.post('/api/settings/api-key', ({ user }) => {
     const key = `tly_${auth.randomToken(24)}`;
     db.prepare('UPDATE users SET api_key_hash = ? WHERE id = ?').run(auth.sha256(key), user.id);
     return { api_key: key };
-  });
+  }, { demoBlocked: true });
   r.delete('/api/settings/api-key', ({ user }) => {
     db.prepare('UPDATE users SET api_key_hash = NULL WHERE id = ?').run(user.id);
     return { ok: true };
@@ -437,13 +562,13 @@ export function createApp({ dataDir, dbFile, today = () => D.today(), trustProxy
     const c = readChannel(body);
     const { lastInsertRowid } = db.prepare('INSERT INTO channels (user_id, type, name, config, enabled) VALUES (?, ?, ?, ?, ?)').run(user.id, c.type, c.name, JSON.stringify(c.config), c.enabled);
     return { item: channelOut(getChannel(lastInsertRowid, user.id)) };
-  });
+  }, { demoBlocked: true });
   r.put('/api/channels/:id', ({ user, params, body }) => {
     const existing = getChannel(params.id, user.id);
     const c = readChannel(body, existing);
     db.prepare('UPDATE channels SET name = ?, config = ?, enabled = ? WHERE id = ?').run(c.name, JSON.stringify(c.config), c.enabled, existing.id);
     return { item: channelOut(getChannel(existing.id, user.id)) };
-  });
+  }, { demoBlocked: true });
   r.delete('/api/channels/:id', ({ user, params }) => {
     const c = getChannel(params.id, user.id);
     db.prepare('DELETE FROM channels WHERE id = ?').run(c.id);
@@ -457,7 +582,7 @@ export function createApp({ dataDir, dbFile, today = () => D.today(), trustProxy
       throw new HttpError(502, `Sending failed: ${err.message}`);
     }
     return { ok: true };
-  });
+  }, { demoBlocked: true });
 
   // ---------- import / export ----------
   r.get('/api/export', ({ user, res }) => {
@@ -468,11 +593,11 @@ export function createApp({ dataDir, dbFile, today = () => D.today(), trustProxy
     __raw: exportCsv(db, user),
     headers: { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="tally-${today()}.csv"` },
   }));
-  r.post('/api/import/tally', ({ user, body }) => importJson(db, user, body, { ensureCurrency }));
+  r.post('/api/import/tally', ({ user, body }) => importJson(db, user, body, { ensureCurrency }), { demoBlocked: true });
   r.post('/api/import/csv', async ({ user, req }) => {
     const buf = await readBody(req, 5_000_000);
     return importCsv(db, user, buf.toString('utf8'), { ensureCurrency, today: today() });
-  }, { raw: true });
+  }, { raw: true, demoBlocked: true });
   r.post('/api/import/wallos', async ({ user, req, query }) => {
     const buf = await readBody(req, 100_000_000);
     if (buf.slice(0, 16).toString('latin1') !== 'SQLite format 3\0') throw bad('That file isn’t a Wallos database (wallos.db)');
@@ -483,14 +608,14 @@ export function createApp({ dataDir, dbFile, today = () => D.today(), trustProxy
     } finally {
       fs.rmSync(tmp, { force: true });
     }
-  }, { raw: true });
+  }, { raw: true, demoBlocked: true });
 
   // ---------- admin ----------
   r.get('/api/admin', ({ user }) => {
     requireAdmin(user);
     return {
       allow_registration: getSetting(db, 'allow_registration') === '1',
-      users: db.prepare('SELECT id, username, is_admin, created_at, (SELECT COUNT(*) FROM subscriptions s WHERE s.user_id = u.id) AS subscriptions FROM users u ORDER BY id').all().map(plain),
+      users: db.prepare('SELECT id, username, is_admin, totp_enabled, created_at, (SELECT COUNT(*) FROM subscriptions s WHERE s.user_id = u.id) AS subscriptions FROM users u ORDER BY id').all().map(plain),
     };
   });
   r.put('/api/admin/settings', ({ user, body }) => {
@@ -508,6 +633,11 @@ export function createApp({ dataDir, dbFile, today = () => D.today(), trustProxy
     const id = Number(params.id);
     if (id === user.id) throw bad('You can’t delete your own account here');
     db.prepare('DELETE FROM users WHERE id = ?').run(id);
+    return { ok: true };
+  });
+  r.post('/api/admin/users/:id/reset-2fa', ({ user, params }) => {
+    requireAdmin(user);
+    db.prepare('UPDATE users SET totp_enabled = 0, totp_secret = NULL, totp_pending = NULL, recovery_codes = NULL, totp_last_step = -1 WHERE id = ?').run(Number(params.id));
     return { ok: true };
   });
   const requireAdmin = (u) => { if (!u.is_admin) throw new HttpError(403, 'Admins only'); };
@@ -564,6 +694,7 @@ export function createApp({ dataDir, dbFile, today = () => D.today(), trustProxy
       return send(res, 403, { error: 'Missing request header' });
     }
     if (!route.opts.public && !user) return send(res, 401, { error: 'Please sign in' });
+    if (route.opts.demoBlocked && isDemoUser(user)) return send(res, 403, { error: 'That’s turned off in the demo.' });
 
     const body = route.opts.raw || req.method === 'GET' ? {} : await readJson(req, 20_000_000);
     const result = await route.handler({ req, res, params, query: url.searchParams, body, user });
@@ -579,5 +710,8 @@ export function createApp({ dataDir, dbFile, today = () => D.today(), trustProxy
     send(res, 500, { error: 'Something went wrong on the server' });
   }
 
-  return { handle, db, close: () => db.close() };
+  const resetDemo = () => seedDemo(db, { today: today(), createUser });
+  if (demo) resetDemo();
+
+  return { handle, db, push, resetDemo, isDemoUserId: (id) => demo && db.prepare('SELECT username FROM users WHERE id = ?').get(id)?.username === DEMO_USERNAME, close: () => db.close() };
 }

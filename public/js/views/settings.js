@@ -21,6 +21,7 @@ export async function settings(ctx, section = 'general') {
   view(ctx).then((el) => mount(content, el)).catch((err) => mount(content, h('p', { class: 'card-empty' }, err.message)));
   return h('div', { class: 'page' },
     pageHead('Settings'),
+    ctx.user.demo ? h('div', { class: 'banner banner-demo' }, icon('sparkle', 18), h('span', 'You’re in the demo. Changing the password, two-factor sign-in, notifications, reminder channels, imports and exchange-rate updates are turned off here.')) : null,
     h('div', { class: 'settings' },
       h('nav', { class: 'settings-nav', 'aria-label': 'Settings sections' },
         visible.map(([k, label]) => h('a', { href: k === 'general' ? '#/settings' : `#/settings/${k}`, 'aria-current': k === section ? 'page' : null }, label))),
@@ -146,11 +147,13 @@ async function currencies(ctx) {
 }
 
 // ---------- reminders ----------
-async function reminders() {
-  const wrap = h('div');
+async function reminders(ctx) {
+  const wrap = h('div', { class: 'stack' });
+  const browserCard = h('div');
   const draw = async () => {
     const { types, items } = await api.get('/api/channels');
-    mount(wrap, card('Reminders', 'Where reminders go. Turn reminders on for each subscription in its edit form. Tally checks once an hour.',
+    await drawBrowser(ctx, browserCard);
+    mount(wrap, browserCard, card('Other channels', 'Where else reminders go. Turn reminders on for each subscription in its edit form. Tally checks once an hour.',
       items.length ? h('ul', { class: 'edit-list' }, items.map((c) => h('li',
         icon('bell', 18),
         h('span', { class: 'grow' }, h('strong', c.name), h('small', { class: 'muted' }, ` · ${types[c.type]?.label}${c.enabled ? '' : ' · paused'}`)),
@@ -167,6 +170,77 @@ async function reminders() {
   };
   await draw();
   return wrap;
+}
+
+// ---------- this browser's notifications ----------
+const pushSupported = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+
+function keyBytes(b64url) {
+  const s = atob(b64url.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((b64url.length + 3) % 4));
+  return Uint8Array.from(s, (c) => c.charCodeAt(0));
+}
+
+function deviceLabel() {
+  const ua = navigator.userAgent;
+  const browser = /Edg\//.test(ua) ? 'Edge' : /Firefox\//.test(ua) ? 'Firefox' : /Chrome\//.test(ua) ? 'Chrome' : /Safari\//.test(ua) ? 'Safari' : 'Browser';
+  const os = /iPhone|iPad/.test(ua) ? 'iOS' : /Android/.test(ua) ? 'Android' : /Mac OS X/.test(ua) ? 'macOS' : /Windows/.test(ua) ? 'Windows' : /Linux/.test(ua) ? 'Linux' : '';
+  return os ? `${browser} on ${os}` : browser;
+}
+
+async function drawBrowser(ctx, el) {
+  const { public_key, devices } = await api.get('/api/push');
+  const redraw = () => drawBrowser(ctx, el);
+  let current = null;
+  if (pushSupported()) {
+    const reg = await navigator.serviceWorker.getRegistration();
+    current = await reg?.pushManager.getSubscription();
+  }
+  const here = current && devices.find((d) => d.endpoint === current.endpoint);
+
+  const enable = async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      if (await Notification.requestPermission() !== 'granted') throw new Error('Notifications are blocked for this site. Allow them in the browser’s site settings, then try again.');
+      const reg = await navigator.serviceWorker.ready;
+      let sub = await reg.pushManager.getSubscription();
+      if (sub && !here) { await sub.unsubscribe(); sub = null; }
+      sub ??= await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(public_key) });
+      await api.post('/api/push/subscribe', { ...sub.toJSON(), label: deviceLabel() });
+      toast('Notifications on for this browser');
+      redraw();
+    } catch (err) {
+      toast(err.message, 'error');
+      btn.disabled = false;
+    }
+  };
+  const disable = async () => {
+    await api.post('/api/push/unsubscribe', { endpoint: current.endpoint });
+    await current.unsubscribe().catch(() => {});
+    toast('Notifications off for this browser');
+    redraw();
+  };
+
+  let status;
+  if (!pushSupported()) {
+    status = h('p', { class: 'muted small' }, isSecureContext
+      ? 'This browser can’t show notifications from websites. On iPhone and iPad, add Tally to your Home Screen first (Share → Add to Home Screen), then open it from there.'
+      : 'Notifications need a secure connection. Open Tally over https (or on localhost) to turn them on.');
+  } else if (Notification.permission === 'denied') {
+    status = h('p', { class: 'muted small' }, 'Notifications are blocked for this site. Allow them in the browser’s site settings, then reload.');
+  }
+
+  mount(el, card('Notifications on this device', 'Get reminders as notifications from this browser, even when Tally isn’t open. Turn it on in each browser or phone you use.',
+    status || h('div', { class: 'form-actions start' },
+      here
+        ? [h('span', { class: 'badge badge-saved' }, icon('check', 12), 'On for this browser'),
+          h('button', { class: 'btn btn-ghost', onclick: async (e) => { e.currentTarget.disabled = true; try { await api.post('/api/push/test'); toast('Sent; it should appear in a moment'); } catch (err) { toast(err.message, 'error'); } e.currentTarget.disabled = false; } }, 'Send test'),
+          h('button', { class: 'btn btn-ghost', onclick: disable }, 'Turn off')]
+        : h('button', { class: 'btn btn-primary', onclick: enable }, icon('bell', 16), 'Turn on notifications')),
+    devices.filter((d) => d !== here).length ? h('ul', { class: 'edit-list' }, devices.filter((d) => d !== here).map((d) => h('li',
+      icon('bell', 16),
+      h('span', { class: 'grow' }, d.label || 'Another browser', h('small', { class: 'muted' }, ` · since ${fmtDate(d.created_at.slice(0, 10))}`)),
+      h('button', { class: 'icon-btn', 'aria-label': `Remove ${d.label || 'device'}`, onclick: async () => { await api.post('/api/push/unsubscribe', { id: d.id }); redraw(); } }, icon('trash', 16))))) : null));
 }
 
 function channelForm(types, c) {
@@ -270,9 +344,98 @@ async function account(ctx) {
     e.preventDefault();
     try { await api.post('/api/settings/password', Object.fromEntries(new FormData(form))); form.reset(); toast('Password changed'); } catch (err) { showFormError(form, err); }
   });
+  const twoFactor = h('div');
+  await drawTwoFactor(ctx, twoFactor);
   return h('div', { class: 'stack' },
     card('Account', `Signed in as ${ctx.user.username}${ctx.user.is_admin ? ' (admin)' : ''}.`, form),
+    twoFactor,
     card('Sign out', null, h('button', { class: 'btn btn-ghost', onclick: () => ctx.signOut() }, icon('logout', 16), 'Sign out')));
+}
+
+// ---------- two-factor sign-in ----------
+async function drawTwoFactor(ctx, el) {
+  const st = await api.get('/api/settings/2fa');
+  const redraw = () => drawTwoFactor(ctx, el);
+  if (!st.enabled) {
+    mount(el, card('Two-factor sign-in', 'Ask for a code from an authenticator app (like 1Password, Google Authenticator, Authy or Microsoft Authenticator) as well as your password.',
+      h('div', { class: 'form-actions start' }, h('button', { class: 'btn btn-primary', onclick: async () => { if (await setupTwoFactor()) { ctx.setUser({ ...ctx.user, two_factor: true }); redraw(); } } }, 'Set up two-factor sign-in'))));
+    return;
+  }
+  mount(el, card('Two-factor sign-in', null,
+    h('p', h('span', { class: 'badge badge-saved' }, icon('check', 12), 'On'), ' ', h('span', { class: 'muted' }, `${st.recovery_left} recovery code${st.recovery_left === 1 ? '' : 's'} left.`)),
+    h('div', { class: 'form-actions start' },
+      h('button', { class: 'btn btn-ghost', onclick: async () => {
+        const pw = await askPassword('Make new recovery codes', 'Your old recovery codes stop working.');
+        if (!pw) return;
+        try { await showRecovery((await api.post('/api/settings/2fa/recovery', { password: pw })).recovery_codes); redraw(); } catch (err) { toast(err.message, 'error'); }
+      } }, 'New recovery codes'),
+      h('button', { class: 'btn btn-ghost danger-text', onclick: async () => { if (await disableTwoFactor()) { ctx.setUser({ ...ctx.user, two_factor: false }); redraw(); } } }, 'Turn off'))));
+}
+
+function askPassword(title, text) {
+  return openDialog((close) => {
+    const form = h('form', { class: 'dialog-body dialog-small form' }, h('h2', title), text && h('p', { class: 'muted' }, text),
+      field('Your password', h('input', { name: 'password', type: 'password', autocomplete: 'current-password', required: true, autofocus: true })),
+      h('div', { class: 'dialog-actions' }, h('button', { type: 'button', class: 'btn btn-ghost', onclick: () => close() }, 'Cancel'), h('button', { class: 'btn btn-primary' }, 'Continue')));
+    form.addEventListener('submit', (e) => { e.preventDefault(); close(form.password.value); });
+    return form;
+  });
+}
+
+async function setupTwoFactor() {
+  const password = await askPassword('Set up two-factor sign-in', 'Confirm it’s you first.');
+  if (!password) return false;
+  let setup;
+  try { setup = await api.post('/api/settings/2fa/setup', { password }); } catch (err) { toast(err.message, 'error'); return false; }
+  const codes = await openDialog((close) => {
+    const code = h('input', { name: 'code', autocomplete: 'one-time-code', inputmode: 'numeric', maxlength: 7, required: true, class: 'code-input', autofocus: true });
+    const form = h('form', { class: 'dialog-body form' },
+      h('header', { class: 'dialog-head' }, h('h2', 'Scan with your authenticator app'), h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Close', onclick: () => close() }, icon('x'))),
+      h('div', { class: 'qr-row' },
+        h('img', { src: setup.qr, alt: 'QR code for your authenticator app', class: 'qr', width: 196, height: 196 }),
+        h('div', { class: 'stack-sm' },
+          h('p', { class: 'muted small' }, 'Can’t scan? Enter this key in the app instead:'),
+          h('code', { class: 'secret' }, setup.secret.match(/.{1,4}/g).join(' ')),
+          h('a', { href: setup.otpauth, class: 'small' }, 'Open in an authenticator app on this device'))),
+      field('Then enter the 6-digit code it shows', code),
+      h('div', { class: 'dialog-actions' }, h('button', { type: 'button', class: 'btn btn-ghost', onclick: () => close() }, 'Cancel'), h('button', { class: 'btn btn-primary' }, 'Turn on')));
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      try { close((await api.post('/api/settings/2fa/enable', { code: code.value })).recovery_codes); } catch (err) { showFormError(form, err); }
+    });
+    return form;
+  }, { label: 'Set up two-factor sign-in' });
+  if (!codes) return false;
+  await showRecovery(codes);
+  toast('Two-factor sign-in is on');
+  return true;
+}
+
+function showRecovery(codes) {
+  const text = `Tally recovery codes\n\n${codes.join('\n')}\n\nEach code works once.`;
+  return openDialog((close) => h('div', { class: 'dialog-body form' },
+    h('h2', 'Save your recovery codes'),
+    h('p', { class: 'muted' }, 'If you lose your phone, each of these lets you sign in once. Keep them somewhere safe, like your password manager. They won’t be shown again.'),
+    h('ol', { class: 'codes' }, codes.map((c) => h('li', h('code', c)))),
+    h('div', { class: 'dialog-actions' },
+      h('button', { class: 'btn btn-ghost', onclick: () => navigator.clipboard.writeText(text).then(() => toast('Copied')) }, 'Copy'),
+      h('a', { class: 'btn btn-ghost', download: 'tally-recovery-codes.txt', href: `data:text/plain;charset=utf-8,${encodeURIComponent(text)}` }, icon('download', 16), 'Download'),
+      h('button', { class: 'btn btn-primary', onclick: () => close() }, 'I’ve saved them'))), { label: 'Recovery codes' });
+}
+
+function disableTwoFactor() {
+  return openDialog((close) => {
+    const form = h('form', { class: 'dialog-body dialog-small form' }, h('h2', 'Turn off two-factor sign-in?'),
+      h('p', { class: 'muted' }, 'Your account will only be protected by your password.'),
+      field('Password', h('input', { name: 'password', type: 'password', autocomplete: 'current-password', required: true, autofocus: true })),
+      field('Code from your app (or a recovery code)', h('input', { name: 'code', autocomplete: 'one-time-code', required: true })),
+      h('div', { class: 'dialog-actions' }, h('button', { type: 'button', class: 'btn btn-ghost', onclick: () => close(false) }, 'Cancel'), h('button', { class: 'btn btn-danger' }, 'Turn off')));
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      try { await api.post('/api/settings/2fa/disable', Object.fromEntries(new FormData(form))); toast('Two-factor sign-in is off'); close(true); } catch (err) { showFormError(form, err); }
+    });
+    return form;
+  });
 }
 
 // ---------- admin ----------
@@ -293,7 +456,12 @@ async function admin(ctx) {
     });
     mount(wrap, card('Users', 'Each person has their own subscriptions and settings.',
       h('ul', { class: 'edit-list' }, d.users.map((u) => h('li',
-        h('span', { class: 'grow' }, h('strong', u.username), h('small', { class: 'muted' }, `${u.is_admin ? ' · admin' : ''} · ${u.subscriptions} subscriptions · since ${fmtDate(u.created_at.slice(0, 10))}`)),
+        h('span', { class: 'grow' }, h('strong', u.username), h('small', { class: 'muted' }, `${u.is_admin ? ' · admin' : ''}${u.totp_enabled ? ' · 2FA on' : ''} · ${u.subscriptions} subscriptions · since ${fmtDate(u.created_at.slice(0, 10))}`)),
+        u.totp_enabled && u.id !== ctx.user.id ? h('button', { class: 'btn btn-small btn-ghost', onclick: async () => {
+          if (await confirmDialog({ title: `Turn off two-factor sign-in for ${u.username}?`, text: 'Do this only if they’ve lost their phone and recovery codes. They can set it up again afterwards.', confirm: 'Turn off', danger: true })) {
+            await api.post(`/api/admin/users/${u.id}/reset-2fa`); toast('Two-factor sign-in turned off'); draw();
+          }
+        } }, 'Reset 2FA') : null,
         u.id !== ctx.user.id ? h('button', { class: 'icon-btn', 'aria-label': `Delete ${u.username}`, onclick: async () => {
           if (await confirmDialog({ title: `Delete ${u.username}?`, text: 'Their subscriptions and settings are deleted too.', confirm: 'Delete', danger: true })) { await api.del(`/api/admin/users/${u.id}`); draw(); }
         } }, icon('trash', 16)) : null))),
@@ -304,4 +472,3 @@ async function admin(ctx) {
   return wrap;
 }
 
-void money;

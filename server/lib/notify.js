@@ -3,6 +3,7 @@ import { sendMail } from './smtp.js';
 import { listSubscriptions, rollForward } from './domain.js';
 import * as D from './dates.js';
 import { plain } from './db.js';
+import { userPushSubscriptions, pushToUser } from './webpush.js';
 
 /** Fields each channel type needs. `secret` fields are never sent back to the browser. */
 export const CHANNEL_TYPES = {
@@ -135,7 +136,7 @@ export function dueReminders(db, userId, today) {
   return items;
 }
 
-export async function runReminders(db, { today = D.today(), log = console } = {}) {
+export async function runReminders(db, { today = D.today(), log = console, push = null, skipUser = () => false } = {}) {
   const users = db.prepare('SELECT id FROM users').all();
   const get = db.prepare('SELECT last_notified FROM subscriptions WHERE id = ?');
   const set = db.prepare('UPDATE subscriptions SET last_notified = ? WHERE id = ?');
@@ -146,24 +147,32 @@ export async function runReminders(db, { today = D.today(), log = console } = {}
   };
   for (const { id } of users) {
     try {
+      if (skipUser(id)) continue;
       rollForward(db, id, today);
       const channels = userChannels(db, id);
-      if (!channels.length) continue;
+      const browsers = push ? userPushSubscriptions(db, id).length : 0;
+      if (!channels.length && !browsers) continue;
       const items = dueReminders(db, id, today);
       if (!items.length) continue;
       const title = items.length === 1 ? 'Tally: 1 reminder' : `Tally: ${items.length} reminders`;
       const body = items.map((i) => `• ${i.line}`).join('\n');
       const results = await Promise.allSettled(channels.map((c) => deliver(c, { title, body, items: items.map(({ id: sid, kind, line }) => ({ subscription_id: sid, kind, text: line })) })));
       results.forEach((r, i) => { if (r.status === 'rejected') log.warn(`Reminder via ${channels[i].type} failed: ${r.reason?.message}`); });
-      if (results.some((r) => r.status === 'fulfilled')) for (const i of items) mark(i.key, i.id);
+      let delivered = results.some((r) => r.status === 'fulfilled');
+      if (browsers) {
+        const p = await pushToUser(db, id, { title, body, url: items.length === 1 ? '/#/subscriptions' : '/#/', tag: `tally-${today}` }, push);
+        p.failed.forEach((m) => log.warn(`Browser notification failed: ${m}`));
+        if (p.sent) delivered = true;
+      }
+      if (delivered) for (const i of items) mark(i.key, i.id);
     } catch (err) {
       log.error(`Reminders for user ${id} failed:`, err);
     }
   }
 }
 
-export function startScheduler(db, { intervalMs = 60 * 60000, log = console } = {}) {
-  const tick = () => runReminders(db, { log }).catch((e) => log.error('Reminder job failed:', e));
+export function startScheduler(db, { intervalMs = 60 * 60000, log = console, ...opts } = {}) {
+  const tick = () => runReminders(db, { log, ...opts }).catch((e) => log.error('Reminder job failed:', e));
   const first = setTimeout(tick, 15000);
   const timer = setInterval(tick, intervalMs);
   first.unref();

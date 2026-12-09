@@ -471,6 +471,8 @@ details.more > div + div, details.more > .field { margin-top: 14px; }
 .toast { background: var(--ink); color: #fff; padding: 10px 16px; border-radius: 12px; font-size: 14px; font-weight: 550; box-shadow: var(--shadow-lg); transition: opacity 0.3s, transform 0.3s; max-width: min(520px, 92vw); }
 :root[data-theme="dark"] .toast { background: #ECEDF6; color: #0D0E14; }
 .toast-error { background: var(--overdue-ink) !important; color: #fff !important; }
+/* In dark mode the error ink is light, so pair it with dark text. */
+:root[data-theme="dark"] .toast-error { color: #0D0E14 !important; }
 .toast.out { opacity: 0; transform: translateY(6px); }
 
 /* ---------- sign in ---------- */

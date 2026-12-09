@@ -2,7 +2,7 @@
 //   node server/cli.js reset-2fa <username>      turn off two-factor sign-in for someone locked out
 //   node server/cli.js reset-password <username> <new password>
 import path from 'node:path';
-import { openDatabase } from './lib/db.js';
+import { openDatabase, transaction } from './lib/db.js';
 import { hashPassword } from './lib/auth.js';
 
 const [cmd, username, value] = process.argv.slice(2);
@@ -25,8 +25,11 @@ if (cmd === 'reset-2fa') {
     console.error('The new password needs at least 8 characters.');
     process.exit(1);
   }
-  db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hashPassword(value), user.id);
-  db.prepare('DELETE FROM sessions WHERE user_id = ?').run(user.id);
+  const hash = hashPassword(value);
+  transaction(db, () => {
+    db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hash, user.id);
+    db.prepare('DELETE FROM sessions WHERE user_id = ?').run(user.id);
+  });
   console.log(`Password changed for ${username}; they've been signed out everywhere.`);
 }
 db.close();

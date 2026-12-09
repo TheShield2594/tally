@@ -29,8 +29,9 @@ export function authScreen(status, onDone) {
       demo ? h('div', { class: 'demo-box' },
         h('div', h('strong', 'This is a demo'), h('p', { class: 'small' }, `Sign in with `, h('code', demo.username), ' and ', h('code', demo.password), '. Sample data resets every hour, and anything that sends messages or uploads files is turned off.')),
         h('button', { type: 'button', class: 'btn btn-primary btn-block', onclick: async (e) => {
-          e.currentTarget.disabled = true;
-          try { await signIn({ username: demo.username, password: demo.password }); } catch (err) { toast(err.message, 'error'); e.currentTarget.disabled = false; }
+          const btn = e.currentTarget;
+          btn.disabled = true;
+          try { await signIn({ username: demo.username, password: demo.password }); } catch (err) { toast(err.message, 'error'); btn.disabled = false; }
         } }, 'Try the demo', icon('right', 18))) : null,
       field('Username', h('input', { name: 'username', autocomplete: 'username', required: true, autofocus: !demo, autocapitalize: 'none', spellcheck: 'false' })),
       field('Password', h('input', { name: 'password', type: 'password', autocomplete: setup || register ? 'new-password' : 'current-password', required: true, minlength: setup || register ? 8 : null }),
@@ -80,8 +81,11 @@ export function authScreen(status, onDone) {
       h('div', { class: 'field' }, label, input),
       h('button', { class: 'btn btn-primary btn-block', type: 'submit' }, 'Verify'),
       h('p', { class: 'auth-switch' }, toggle, ' · ', h('button', { type: 'button', class: 'link-btn', onclick: () => { mode = 'login'; draw(); } }, 'Start over')));
+    let busy = false; // one verification at a time, or auto-submit could reuse a spent ticket
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
+      if (busy) return;
+      busy = true;
       const btn = form.querySelector('[type=submit]');
       btn.disabled = true;
       try {
@@ -93,6 +97,7 @@ export function authScreen(status, onDone) {
         showFormError(form, err);
         input.select();
         btn.disabled = false;
+        busy = false;
       }
     });
     // Submit as soon as six digits are in.

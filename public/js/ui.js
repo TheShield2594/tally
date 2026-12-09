@@ -165,13 +165,15 @@ export function toast(message, kind = 'ok') {
 
 // ---------- dialogs ----------
 /** Opens a modal <dialog>. `build(close)` returns its content. Resolves with the close value. */
-export function openDialog(build, { className = '', label } = {}) {
+// `canDismiss` can hold the dialog open (against Escape and backdrop clicks) while work is in flight.
+export function openDialog(build, { className = '', label, canDismiss = () => true } = {}) {
   return new Promise((resolve) => {
     const dlg = h('dialog', { class: ['dialog', className], 'aria-label': label });
     let value;
     const close = (v) => { value = v; dlg.close(); };
     dlg.addEventListener('close', () => { dlg.remove(); resolve(value); });
-    dlg.addEventListener('click', (e) => { if (e.target === dlg) close(); });
+    dlg.addEventListener('cancel', (e) => { if (!canDismiss()) e.preventDefault(); });
+    dlg.addEventListener('click', (e) => { if (e.target === dlg && canDismiss()) close(); });
     dlg.append(build(close));
     document.body.append(dlg);
     dlg.showModal();

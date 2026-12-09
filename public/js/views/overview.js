@@ -27,7 +27,20 @@ export async function overview(ctx) {
 
   const attention = [
     ...d.overdue.map((s) => attnRow(ctx, s, badge(`${-s.days_until} days overdue`, 'overdue'), `was due ${fmtDate(s.next_payment)}`,
-      h('button', { class: 'btn btn-small', onclick: async (e) => { e.stopPropagation(); await api.post(`/api/subscriptions/${s.id}/pay`); toast(`${s.name} marked as paid`); ctx.refresh(); } }, 'Mark as paid'))),
+      h('button', { class: 'btn btn-small', onclick: async (e) => {
+        e.stopPropagation();
+        const btn = e.currentTarget;
+        if (btn.disabled) return;
+        btn.disabled = true; // one payment per click, even on a double click
+        try {
+          await api.post(`/api/subscriptions/${s.id}/pay`);
+          toast(`${s.name} marked as paid`);
+          ctx.refresh();
+        } catch (err) {
+          toast(err.message, 'error');
+          btn.disabled = false;
+        }
+      } }, 'Mark as paid'))),
     ...d.price_ups.map((s) => attnRow(ctx, s, badge('Price went up', 'overdue', 'up'),
       `${money(s.last_price_change.old_price, s.currency)} → ${money(s.last_price_change.new_price, s.currency)} on ${fmtDate(s.last_price_change.changed_on)}`)),
     ...d.trials.map((s) => attnRow(ctx, s, badge(s.trial_days === 0 ? 'Trial ends today' : `Trial ends ${relDays(s.trial_days)}`, 'info'), `then ${money(s.price, s.currency)}`)),

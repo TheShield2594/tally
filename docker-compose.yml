@@ -9,4 +9,10 @@ services:
       TZ: America/New_York   # reminders and "today" follow this time zone
       # TRUST_PROXY: "1"     # set when running behind a reverse proxy that handles HTTPS
     volumes:
-      - ./data:/data
+      # A named volume starts with the image's /data folder, owned by the app user.
+      # To use a folder on the host instead, create it first and give it to uid 1000:
+      #   mkdir -p data && sudo chown 1000:1000 data   (then use ./data:/data)
+      - tally-data:/data
+
+volumes:
+  tally-data:

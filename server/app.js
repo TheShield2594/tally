@@ -105,11 +105,22 @@ export function createApp({
     return { user: userOut(plain(db.prepare('SELECT * FROM users WHERE id = ?').get(id))) };
   }, { public: true });
 
-  r.post('/api/auth/login', ({ req, res, body }) => {
+  // Password checks run off the event loop; cap how many run at once so a flood of
+  // sign-ins for many usernames can't queue up unbounded work.
+  let loginsInFlight = 0;
+  const MAX_LOGINS_IN_FLIGHT = 16;
+  r.post('/api/auth/login', async ({ req, res, body }) => {
     const key = `${clientIp(req)}|${String(body.username || '').toLowerCase()}`;
     if (!loginLimiter.check(key)) throw new HttpError(429, 'Too many attempts. Try again in a few minutes.');
+    if (loginsInFlight >= MAX_LOGINS_IN_FLIGHT) throw new HttpError(503, 'The server is busy. Try again in a moment.');
     const u = plain(db.prepare('SELECT * FROM users WHERE username = ?').get(String(body.username || '')));
-    const ok = u ? auth.verifyPassword(String(body.password || ''), u.password_hash) : (auth.hashPassword('timing'), false);
+    loginsInFlight++;
+    let ok;
+    try {
+      ok = await auth.verifyPasswordAsync(String(body.password || ''), u?.password_hash);
+    } finally {
+      loginsInFlight--;
+    }
     if (!ok) {
       loginLimiter.hit(key);
       throw new HttpError(401, 'Wrong username or password');
@@ -117,7 +128,8 @@ export function createApp({
     loginLimiter.reset(key);
     if (u.totp_enabled) {
       const ticket = auth.randomToken();
-      pending2fa.set(ticket, { userId: u.id, expires: Date.now() + 5 * 60000 });
+      // Bound to the credentials it was issued for: a password change or 2FA reset voids it.
+      pending2fa.set(ticket, { userId: u.id, expires: Date.now() + 5 * 60000, hash: u.password_hash, secret: u.totp_secret });
       for (const [k, t] of pending2fa) if (t.expires < Date.now()) pending2fa.delete(k);
       return { two_factor: true, ticket };
     }
@@ -153,7 +165,11 @@ export function createApp({
       throw new HttpError(429, 'Too many wrong codes. Try again in a few minutes.');
     }
     const u = plain(db.prepare('SELECT * FROM users WHERE id = ?').get(t.userId));
-    const used = u && checkSecondFactor(u, body.code);
+    if (!u || !u.totp_enabled || u.password_hash !== t.hash || u.totp_secret !== t.secret) {
+      pending2fa.delete(body.ticket);
+      throw new HttpError(401, 'Your sign-in details changed. Start again.');
+    }
+    const used = checkSecondFactor(u, body.code);
     if (!used) {
       codeLimiter.hit(key);
       throw bad('That code didn’t work', { field: 'code' });
@@ -194,7 +210,13 @@ export function createApp({
     const secret = totp.generateSecret();
     db.prepare('UPDATE users SET totp_pending = ? WHERE id = ?').run(secret, user.id);
     const url = totp.otpauthUrl({ secret, account: user.username });
-    return { secret, otpauth: url, qr: `data:image/svg+xml;base64,${Buffer.from(qrSvg(url)).toString('base64')}` };
+    let qr = null;
+    try {
+      qr = `data:image/svg+xml;base64,${Buffer.from(qrSvg(url)).toString('base64')}`;
+    } catch {
+      // Too long for the QR encoder; the secret key can still be typed in.
+    }
+    return { secret, otpauth: url, qr };
   }, { demoBlocked: true });
   r.post('/api/settings/2fa/enable', ({ user, body }) => {
     if (!user.totp_pending) throw bad('Start the setup again');
@@ -233,8 +255,10 @@ export function createApp({
     db.prepare('DELETE FROM push_subscriptions WHERE user_id = ? AND (endpoint = ? OR id = ?)').run(user.id, String(body.endpoint || ''), Number(body.id) || 0);
     return { ok: true };
   });
-  r.post('/api/push/test', async ({ user }) => {
-    const result = await pushToUser(db, user.id, { title: 'Tally', body: 'Notifications are working. Reminders will show up like this.', url: '/#/' }, push);
+  r.post('/api/push/test', async ({ user, body }) => {
+    // With an endpoint, test just that device (the browser the button was pressed in).
+    const endpoint = typeof body.endpoint === 'string' ? body.endpoint : undefined;
+    const result = await pushToUser(db, user.id, { title: 'Tally', body: 'Notifications are working. Reminders will show up like this.', url: '/#/' }, { ...push, endpoint });
     if (!result.total) throw bad('Turn on notifications in this browser first');
     if (!result.sent) throw new HttpError(502, `Sending failed: ${result.failed[0]}`);
     return result;
@@ -496,6 +520,8 @@ export function createApp({
     } catch (err) {
       throw new HttpError(502, `Couldn’t reach the exchange-rate service (${err.message})`);
     }
+    const now = db.prepare('SELECT main_currency FROM users WHERE id = ?').get(user.id);
+    if (!now || now.main_currency !== user.main_currency) throw new HttpError(409, 'Your main currency changed while fetching rates. Try again.');
     let updated = 0;
     for (const [code, rate] of Object.entries(data.rates || {})) {
       if (typeof rate === 'number' && rate > 0) updated += Number(db.prepare('UPDATE currencies SET rate = ? WHERE user_id = ? AND code = ?').run(rate, user.id, code).changes);

@@ -63,6 +63,28 @@ async function post(url, body, headers = {}) {
 
 const trimSlash = (s) => String(s).replace(/\/+$/, '');
 
+/** Split a reminder body into parts of at most `max` characters, breaking between lines. */
+export function chunkLines(body, max) {
+  const parts = [];
+  let cur = '';
+  for (const line of body.split('\n')) {
+    const piece = line.length > max ? line.slice(0, max - 1) + '…' : line;
+    if (cur && cur.length + 1 + piece.length > max) {
+      parts.push(cur);
+      cur = piece;
+    } else {
+      cur = cur ? `${cur}\n${piece}` : piece;
+    }
+  }
+  if (cur) parts.push(cur);
+  return parts;
+}
+
+// Send the parts one after another; the reminder only counts as sent if all of them go through.
+async function sendParts(body, max, sendOne) {
+  for (const part of chunkLines(body, max)) await sendOne(part);
+}
+
 /** Send one message to one channel. `msg` has a title, a body and the items it covers. */
 export async function deliver(channel, msg) {
   const c = channel.config;
@@ -77,11 +99,12 @@ export async function deliver(channel, msg) {
         signal: AbortSignal.timeout(15000),
       }).then((r) => { if (!r.ok) throw new Error(`ntfy answered ${r.status}`); });
     case 'discord':
-      return post(c.webhook, { username: 'Tally', embeds: [{ title: msg.title, description: msg.body.slice(0, 4000), color: 0x3d6fd6 }] });
+      return sendParts(msg.body, 4000, (part) => post(c.webhook, { username: 'Tally', embeds: [{ title: msg.title, description: part, color: 0x3d6fd6 }] }));
     case 'slack':
       return post(c.webhook, { text: `*${msg.title}*\n${msg.body}` });
     case 'telegram':
-      return post(`https://api.telegram.org/bot${c.token}/sendMessage`, { chat_id: c.chat_id, text: `${msg.title}\n\n${msg.body}` });
+      // Telegram allows 4096 characters per message, title included.
+      return sendParts(msg.body, 4096 - msg.title.length - 2, (part) => post(`https://api.telegram.org/bot${c.token}/sendMessage`, { chat_id: c.chat_id, text: `${msg.title}\n\n${part}` }));
     case 'gotify':
       return post(`${trimSlash(c.url)}/message`, { title: msg.title, message: msg.body, priority: 5 }, { 'X-Gotify-Key': c.token });
     case 'pushover':
@@ -143,7 +166,11 @@ export async function runReminders(db, { today = D.today(), log = console, push 
   const mark = (key, sid) => {
     const keys = sentKeys(get.get(sid) || {}).filter((k) => k !== key);
     keys.push(key);
-    set.run(keys.slice(-8).join(' '), sid);
+    // Keep the newest payment keys, plus the latest trial key on its own so daily
+    // payment reminders can't push it out and repeat the trial reminder.
+    const trial = keys.filter((k) => k.startsWith('trial:')).slice(-1);
+    const others = keys.filter((k) => !k.startsWith('trial:')).slice(-8);
+    set.run([...others, ...trial].join(' '), sid);
   };
   for (const { id } of users) {
     try {
@@ -160,7 +187,7 @@ export async function runReminders(db, { today = D.today(), log = console, push 
       results.forEach((r, i) => { if (r.status === 'rejected') log.warn(`Reminder via ${channels[i].type} failed: ${r.reason?.message}`); });
       let delivered = results.some((r) => r.status === 'fulfilled');
       if (browsers) {
-        const p = await pushToUser(db, id, { title, body, url: items.length === 1 ? '/#/subscriptions' : '/#/', tag: `tally-${today}` }, push);
+        const p = await pushToUser(db, id, { title, body: pushBody(items), url: items.length === 1 ? '/#/subscriptions' : '/#/', tag: `tally-${today}` }, push);
         p.failed.forEach((m) => log.warn(`Browser notification failed: ${m}`));
         if (p.sent) delivered = true;
       }
@@ -169,6 +196,24 @@ export async function runReminders(db, { today = D.today(), log = console, push 
       log.error(`Reminders for user ${id} failed:`, err);
     }
   }
+}
+
+// A push message must stay under about 4 KB once encrypted; keep the text well below that
+// and point to the app for the rest.
+export function pushBody(items, max = 1500) {
+  const lines = [];
+  let used = 0;
+  for (const [i, item] of items.entries()) {
+    const line = `• ${item.line}`;
+    const bytes = Buffer.byteLength(line) + 1;
+    if (used + bytes > max) {
+      lines.push(`…and ${items.length - i} more in Tally`);
+      break;
+    }
+    lines.push(line);
+    used += bytes;
+  }
+  return lines.join('\n');
 }
 
 export function startScheduler(db, { intervalMs = 60 * 60000, log = console, ...opts } = {}) {

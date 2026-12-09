@@ -82,12 +82,17 @@ const cleanNum = (n, fallback = 0) => (Number.isFinite(Number(n)) ? Number(n) : 
 export function importJson(db, user, data, { ensureCurrency }) {
   if (!data || data.format !== 'tally' || !Array.isArray(data.subscriptions)) throw bad('That file isn’t a Tally backup');
   return transaction(db, () => {
+    // Backup rates are relative to the backup's main currency. Re-base them on this
+    // account's main currency through the backup's rate for it, when it has one.
+    const backupMain = cleanCode(data.main_currency) || user.main_currency;
+    const ourRate = backupMain === user.main_currency ? 1
+      : Number((data.currencies || []).find((c) => cleanCode(c.code) === user.main_currency)?.rate) || null;
     for (const c of data.currencies || []) {
       const code = cleanCode(c.code);
       if (!code || code === user.main_currency) continue;
       ensureCurrency(user.id, code);
-      // Only take the backup's rate if it was relative to the same main currency.
-      if (data.main_currency === user.main_currency && c.rate > 0) db.prepare('UPDATE currencies SET rate = ? WHERE user_id = ? AND code = ?').run(c.rate, user.id, code);
+      const rate = code === backupMain ? 1 : Number(c.rate);
+      if (rate > 0 && ourRate > 0) db.prepare('UPDATE currencies SET rate = ? WHERE user_id = ? AND code = ?').run(rate / ourRate, user.id, code);
     }
     const find = lookups(db, user.id);
     for (const c of data.categories || []) find.category(c.name, c.color);
@@ -270,6 +275,10 @@ export function importWallos(db, user, file, { ensureCurrency, today, wallosUser
         db.prepare('UPDATE users SET main_currency = ? WHERE id = ?').run(main, user.id);
       }
       const pivot = Number(currencies.find((c) => c.code === main)?.rate) || null;
+      const used = currencies.filter((c) => subs.some((x) => x.currency_id === c.id) && c.code !== main);
+      if (used.length && !pivot) {
+        throw bad(`This Wallos database has no exchange rate for ${main}, so its other currencies can’t be converted. Add ${main} in Wallos${theirMain ? `, or set your main currency to ${theirMain}` : ''} first.`);
+      }
       for (const c of currencies) {
         if (!subs.some((s) => s.currency_id === c.id) || c.code === main) continue;
         ensureCurrency(user.id, c.code);

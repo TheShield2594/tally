@@ -98,16 +98,26 @@ export function openDetail(ctx, id) {
     const load = async () => {
       const { subscription: s } = await api.get(`/api/subscriptions/${id}`);
       const cur = ctx.user.main_currency;
-      const act = (label, fn, cls = 'btn-ghost', ic) => h('button', { type: 'button', class: ['btn', cls], onclick: fn }, ic && icon(ic, 16), label);
-      const done = () => { ctx.refresh(); load(); };
+      // Each action disables its button until it finishes, so a double click can't run it twice,
+      // and shows any error instead of failing silently.
+      const act = (label, fn, cls = 'btn-ghost', ic) => h('button', { type: 'button', class: ['btn', cls], onclick: async (e) => {
+        const btn = e.currentTarget;
+        if (btn.disabled) return;
+        btn.disabled = true;
+        try { await fn(); } catch (err) { toast(err.message, 'error'); } finally { btn.disabled = false; }
+      } }, ic && icon(ic, 16), label);
+      const done = async () => {
+        ctx.refresh();
+        try { await load(); } catch (err) { toast(err.message, 'error'); close(); }
+      };
 
       const actions = [];
       if (s.status === 'active') {
-        if ((s.flags.includes('overdue') || !s.auto_renew) && !s.paid) actions.push(act('Mark as paid', async () => { await api.post(`/api/subscriptions/${s.id}/pay`); toast('Payment logged'); done(); }, 'btn-primary', 'check'));
+        if ((s.flags.includes('overdue') || !s.auto_renew) && !s.paid) actions.push(act('Mark as paid', async () => { await api.post(`/api/subscriptions/${s.id}/pay`); toast('Payment logged'); await done(); }, 'btn-primary', 'check'));
         actions.push(act('Edit', async () => { if (await openForm(ctx, s)) done(); }, 'btn-ghost', 'edit'));
         actions.push(act('Cancel', async () => { if (await cancelDialog(s)) done(); }, 'btn-ghost', 'x'));
       } else {
-        actions.push(act('Reactivate', async () => { await api.post(`/api/subscriptions/${s.id}/reactivate`); toast('Reactivated'); done(); }, 'btn-primary', 'refresh'));
+        actions.push(act('Reactivate', async () => { await api.post(`/api/subscriptions/${s.id}/reactivate`); toast('Reactivated'); await done(); }, 'btn-primary', 'refresh'));
         actions.push(act('Edit', async () => { if (await openForm(ctx, s)) done(); }, 'btn-ghost', 'edit'));
       }
       actions.push(act('Delete', async () => {

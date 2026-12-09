@@ -97,3 +97,76 @@ test('a too-large upload gets a 413 answer', async () => {
   const r = await c.post(`/api/subscriptions/${s.id}/logo`, Buffer.alloc(1_100_000, 1), { raw: true, headers: { 'Content-Type': 'image/png' } });
   assert.equal(r.status, 413);
 });
+
+// ---------- unit checks for review fixes ----------
+import { chunkLines, pushBody } from '../server/lib/notify.js';
+import { verifyTotp } from '../server/lib/totp.js';
+import { RateLimiter } from '../server/lib/auth.js';
+import { nextCycle } from '../server/lib/dates.js';
+
+test('long reminder lists are split between lines, within the limit', () => {
+  const body = Array.from({ length: 40 }, (_, i) => `• ${'x'.repeat(120)} ${i}`).join('\n');
+  const parts = chunkLines(body, 4000);
+  assert.ok(parts.length > 1);
+  assert.ok(parts.every((p) => p.length <= 4000));
+  assert.equal(parts.join('\n'), body);
+});
+
+test('push reminders stay small and say how many more there are', () => {
+  const items = Array.from({ length: 40 }, (_, i) => ({ line: `${'y'.repeat(120)} ${i}` }));
+  const text = pushBody(items);
+  assert.ok(Buffer.byteLength(text) < 1600);
+  assert.match(text, /and \d+ more in Tally$/);
+});
+
+test('a missing 2FA secret never verifies', () => {
+  assert.equal(verifyTotp(null, '123456'), null);
+});
+
+test('the sign-in limiter forgets expired keys but keeps lockouts', () => {
+  const l = new RateLimiter({ max: 2, windowMs: 1000 });
+  const realNow = Date.now;
+  let now = 1_000_000;
+  Date.now = () => now;
+  try {
+    l.lastSweep = now;
+    l.hit('old'); l.hit('locked'); l.hit('locked');
+    now += 1500;
+    l.hit('locked'); l.hit('locked');
+    assert.equal(l.check('new'), true);
+    assert.equal(l.hits.has('old'), false);
+    assert.equal(l.check('locked'), false);
+  } finally {
+    Date.now = realNow;
+  }
+});
+
+test('billing stops at the last supported date', () => {
+  assert.equal(nextCycle('9999-12-01', 'month', 1, 1), null);
+  assert.equal(nextCycle('9999-11-01', 'month', 1, 1), '9999-12-01');
+});
+
+test('a sign-in waiting for its code is voided by a password change', async () => {
+  const a = srv.client();
+  await c.post('/api/admin/users', { username: 'tfa', password: 'password123' });
+  await a.post('/api/auth/login', { username: 'tfa', password: 'password123' });
+  const setup = (await a.post('/api/settings/2fa/setup', { password: 'password123' })).data;
+  const { totp } = await import('../server/lib/totp.js');
+  await a.post('/api/settings/2fa/enable', { code: totp(setup.secret, Date.now()) });
+  const b = srv.client();
+  const step1 = (await b.post('/api/auth/login', { username: 'tfa', password: 'password123' })).data;
+  assert.equal(step1.two_factor, true);
+  await a.post('/api/settings/password', { current: 'password123', password: 'password456' });
+  const r = await b.post('/api/auth/login/2fa', { ticket: step1.ticket, code: totp(setup.secret, Date.now() + 30_000) });
+  assert.equal(r.status, 401);
+});
+
+test('restoring a backup from another main currency converts its rates', async () => {
+  const d = srv.client();
+  await c.post('/api/admin/users', { username: 'usd', password: 'password123', main_currency: 'USD' });
+  await d.post('/api/auth/login', { username: 'usd', password: 'password123' });
+  const backup = { format: 'tally', main_currency: 'EUR', currencies: [{ code: 'EUR', rate: 1 }, { code: 'USD', rate: 1.1 }], subscriptions: [{ name: 'Euro thing', price: 110, currency: 'EUR', interval_unit: 'month', next_payment: '2026-07-01' }] };
+  assert.equal((await d.post('/api/import/tally', backup)).status, 200);
+  const eur = (await d.get('/api/currencies')).data.items.find((x) => x.code === 'EUR');
+  assert.ok(Math.abs(eur.rate - 1 / 1.1) < 1e-9, String(eur.rate));
+});

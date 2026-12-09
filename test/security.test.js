@@ -17,8 +17,10 @@ test('TOTP matches the RFC 6238 test vectors', () => {
 });
 
 test('codes are accepted one step either side, and never twice', () => {
-  const secret = totp.generateSecret();
+  // A fixed secret and time, so the codes compared below are known to differ.
+  const secret = totp.base32Encode(Buffer.from('12345678901234567890'));
   const t = 1_800_000_000_000;
+  assert.equal(new Set([-90_000, -30_000, 0, 30_000].map((d) => totp.totp(secret, t + d))).size, 4);
   const prev = totp.totp(secret, t - 30_000);
   const step = totp.verifyTotp(secret, prev, { time: t });
   assert.equal(step, Math.floor(t / 30000) - 1);
@@ -117,7 +119,7 @@ test('two-factor setup, sign-in, recovery codes and turning it off', async () =>
   const setup = (await c.post('/api/settings/2fa/setup', { password: 'password123' })).data;
   assert.match(setup.otpauth, /^otpauth:\/\/totp\/Tally%3Aowner\?secret=/);
   assert.match(setup.qr, /^data:image\/svg\+xml;base64,/);
-  assert.equal((await c.post('/api/settings/2fa/enable', { code: '000000' })).status, 400);
+  assert.equal((await c.post('/api/settings/2fa/enable', { code: 'x00000' })).status, 400);
   const { recovery_codes } = (await c.post('/api/settings/2fa/enable', { code: totp.totp(setup.secret) })).data;
   assert.equal(recovery_codes.length, 10);
 
@@ -127,7 +129,7 @@ test('two-factor setup, sign-in, recovery codes and turning it off', async () =>
   assert.equal(step1.two_factor, true);
   assert.equal(step1.user, undefined);
   assert.equal((await fresh.get('/api/me')).status, 401);
-  assert.equal((await fresh.post('/api/auth/login/2fa', { ticket: step1.ticket, code: '123456' })).status, 400);
+  assert.equal((await fresh.post('/api/auth/login/2fa', { ticket: step1.ticket, code: 'x00000' })).status, 400);
   const step2 = await fresh.post('/api/auth/login/2fa', { ticket: step1.ticket, code: recovery_codes[0] });
   assert.equal(step2.status, 200);
   assert.equal(step2.data.recovery_left, 9);
@@ -140,10 +142,10 @@ test('two-factor setup, sign-in, recovery codes and turning it off', async () =>
   assert.equal((await again.post('/api/auth/login/2fa', { ticket: step1.ticket, code: recovery_codes[1] })).status, 401);
 
   // Too many wrong codes ends the attempt.
-  for (let i = 0; i < 5; i++) await again.post('/api/auth/login/2fa', { ticket: t2.ticket, code: '000000' });
+  for (let i = 0; i < 5; i++) await again.post('/api/auth/login/2fa', { ticket: t2.ticket, code: 'x00000' });
   assert.equal((await again.post('/api/auth/login/2fa', { ticket: t2.ticket, code: recovery_codes[2] })).status, 429);
 
-  assert.equal((await c.post('/api/settings/2fa/disable', { password: 'password123', code: '000000' })).status, 400);
+  assert.equal((await c.post('/api/settings/2fa/disable', { password: 'password123', code: 'x00000' })).status, 400);
   assert.equal((await c.post('/api/settings/2fa/disable', { password: 'password123', code: recovery_codes[3] })).status, 200);
   const plainLogin = (await srv.client().post('/api/auth/login', { username: 'owner', password: 'password123' })).data;
   assert.ok(plainLogin.user);

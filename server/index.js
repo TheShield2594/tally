@@ -30,7 +30,8 @@ const stopScheduler = process.env.REMINDERS === 'off'
 // In demo mode the shared account is rebuilt on a timer.
 let demoTimer;
 if (demo) {
-  const minutes = Math.max(5, Number(process.env.DEMO_RESET_MINUTES) || 60);
+  // setInterval can't wait longer than about 24.8 days (2^31 - 1 ms).
+  const minutes = Math.min(Math.max(5, Number(process.env.DEMO_RESET_MINUTES) || 60), Math.floor(2147483647 / 60000));
   demoTimer = setInterval(() => {
     try {
       app.resetDemo();

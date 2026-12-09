@@ -1,4 +1,4 @@
-import { h, icon, avatar, money, parseDate, mount } from '../ui.js';
+import { h, icon, avatar, money, parseDate, mount, toast } from '../ui.js';
 import { api } from '../api.js';
 import { openDetail } from '../subscription.js';
 import { pageHead } from './overview.js';
@@ -15,13 +15,18 @@ export async function calendar(ctx) {
   current ??= window.tally.today.slice(0, 7);
   const wrap = h('div', { class: 'page' });
 
+  let latest = 0;
   const load = async () => {
-    const data = await api.get(`/api/calendar?month=${current}`);
-    const title = parseDate(`${current}-01`).toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+    // Only the newest request may draw, so quick clicks can't mix two months.
+    const ticket = ++latest;
+    const month = current;
+    const data = await api.get(`/api/calendar?month=${month}`);
+    if (ticket !== latest) return;
+    const title = parseDate(`${month}-01`).toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
     const byDay = new Map();
     for (const e of data.events) (byDay.get(e.date) || byDay.set(e.date, []).get(e.date)).push(e);
 
-    const first = parseDate(`${current}-01`);
+    const first = parseDate(`${month}-01`);
     const days = new Date(first.getFullYear(), first.getMonth() + 1, 0).getDate();
     const weekStart = 1; // Monday
     const lead = (first.getDay() - weekStart + 7) % 7;
@@ -30,7 +35,7 @@ export async function calendar(ctx) {
     const cells = [];
     for (let i = 0; i < lead; i++) cells.push(h('div', { class: 'cal-cell cal-pad', 'aria-hidden': 'true' }));
     for (let d = 1; d <= days; d++) {
-      const date = `${current}-${String(d).padStart(2, '0')}`;
+      const date = `${month}-${String(d).padStart(2, '0')}`;
       const evs = byDay.get(date) || [];
       cells.push(h('div', { class: ['cal-cell', date === data.today && 'is-today', date < data.today && 'is-past'] },
         h('span', { class: 'cal-day' }, d),
@@ -49,15 +54,26 @@ export async function calendar(ctx) {
     mount(wrap,
       pageHead('Calendar', `${money(data.total, data.currency)} across ${data.events.length} payment${data.events.length === 1 ? '' : 's'}`,
         h('div', { class: 'month-nav' },
-          h('button', { class: 'icon-btn', 'aria-label': 'Previous month', onclick: () => { current = shift(current, -1); load(); } }, icon('left')),
+          h('button', { class: 'icon-btn', 'aria-label': 'Previous month', onclick: () => go(shift(month, -1)) }, icon('left')),
           h('span', { class: 'month-title' }, title),
-          h('button', { class: 'icon-btn', 'aria-label': 'Next month', onclick: () => { current = shift(current, 1); load(); } }, icon('right')),
-          current !== data.today.slice(0, 7) ? h('button', { class: 'btn btn-small btn-ghost', onclick: () => { current = data.today.slice(0, 7); load(); } }, 'Today') : null)),
+          h('button', { class: 'icon-btn', 'aria-label': 'Next month', onclick: () => go(shift(month, 1)) }, icon('right')),
+          month !== data.today.slice(0, 7) ? h('button', { class: 'btn btn-small btn-ghost', onclick: () => go(data.today.slice(0, 7)) }, 'Today') : null)),
       h('section', { class: 'card cal-card' },
         h('div', { class: 'cal-grid cal-head' }, weekdays.map((w) => h('div', w))),
         h('div', { class: 'cal-grid' }, cells)),
       h('section', { class: 'card cal-agenda' }, h('header', { class: 'card-head' }, h('h2', 'This month')), agenda),
       h('p', { class: 'muted small' }, 'Want these in your own calendar app? Turn on the calendar feed in ', h('a', { href: '#/settings/integrations' }, 'Settings → Integrations'), '.'));
+  };
+  // Move to another month; if it can't load, stay on the one that's shown.
+  const go = async (month) => {
+    const shown = current;
+    current = month;
+    try {
+      await load();
+    } catch (err) {
+      if (current === month) current = shown;
+      toast(`Couldn’t load that month: ${err.message}`, 'error');
+    }
   };
   await load();
   return wrap;

@@ -63,7 +63,7 @@ export function totp(secret, time = Date.now()) {
  */
 export function verifyTotp(secret, code, { time = Date.now(), lastStep = -1 } = {}) {
   const clean = String(code || '').replace(/\s/g, '');
-  if (!/^\d{6}$/.test(clean)) return null;
+  if (!secret || !/^\d{6}$/.test(clean)) return null;
   const now = Math.floor(time / 1000 / STEP);
   for (const step of [now - 1, now, now + 1]) {
     if (step <= lastStep) continue;

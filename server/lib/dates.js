@@ -69,14 +69,17 @@ export const UNITS = ['day', 'week', 'month', 'year', 'once'];
 /** The billing date one cycle after `s`. Returns null for one-time purchases. */
 export function nextCycle(s, unit, count = 1, anchorDay) {
   count = Math.max(1, count | 0);
+  let next;
   switch (unit) {
-    case 'day': return addDays(s, count);
-    case 'week': return addDays(s, 7 * count);
-    case 'month': return addMonths(s, count, anchorDay);
-    case 'year': return addMonths(s, 12 * count, anchorDay);
+    case 'day': next = addDays(s, count); break;
+    case 'week': next = addDays(s, 7 * count); break;
+    case 'month': next = addMonths(s, count, anchorDay); break;
+    case 'year': next = addMonths(s, 12 * count, anchorDay); break;
     case 'once': return null;
     default: throw new Error(`Unknown billing unit: ${unit}`);
   }
+  // Dates stop at 9999-12-31; there is no next cycle past it.
+  return next.length === 10 ? next : null;
 }
 
 /** The billing date one cycle before `s`. */

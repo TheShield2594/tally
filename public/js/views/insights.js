@@ -6,7 +6,7 @@ import { pageHead } from './overview.js';
 export async function insights(ctx) {
   const d = await api.get('/api/stats');
   const cur = d.currency;
-  if (!d.monthly_total && !d.lifetime_paid) {
+  if (!d.monthly_total && !d.lifetime_paid && !d.savings?.this_year && !d.months.some((m) => m.projected || m.paid)) {
     return h('div', { class: 'page' }, pageHead('Insights'), h('section', { class: 'card' }, emptyState('No numbers yet', 'Insights fill in once you add subscriptions.')));
   }
   const next12 = d.months.slice(11).reduce((a, m) => a + m.projected, 0);

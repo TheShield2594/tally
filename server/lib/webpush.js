@@ -65,7 +65,10 @@ export function encryptPayload(payload, p256dh, authSecret, { salt = crypto.rand
 export class PushGone extends Error {}
 
 export async function sendPush(sub, message, { keys, subject, fetchImpl = fetch } = {}) {
-  const body = encryptPayload(JSON.stringify(message), sub.p256dh, sub.auth);
+  const text = JSON.stringify(message);
+  // RFC 8291: a 4096-byte push body leaves 3993 bytes for the message.
+  if (Buffer.byteLength(text) > 3993) throw new Error('Notification is too long to send');
+  const body = encryptPayload(text, sub.p256dh, sub.auth);
   const res = await fetchImpl(sub.endpoint, {
     method: 'POST',
     headers: {
@@ -87,11 +90,16 @@ export function userPushSubscriptions(db, userId) {
 }
 
 /** Send to every browser a user turned notifications on in. Expired ones are removed. */
-export async function pushToUser(db, userId, message, opts) {
-  const subs = userPushSubscriptions(db, userId);
+export async function pushToUser(db, userId, message, opts = {}) {
+  const subs = userPushSubscriptions(db, userId).filter((s) => !opts.endpoint || s.endpoint === opts.endpoint);
   const results = await Promise.allSettled(subs.map((s) => sendPush(s, message, opts)));
   results.forEach((r, i) => {
-    if (r.status === 'rejected' && r.reason instanceof PushGone) db.prepare('DELETE FROM push_subscriptions WHERE id = ?').run(subs[i].id);
+    // Match the whole registration, not just the id: the device may have been
+    // re-registered (or its id reused) while this push was in flight.
+    if (r.status === 'rejected' && r.reason instanceof PushGone) {
+      const s = subs[i];
+      db.prepare('DELETE FROM push_subscriptions WHERE id = ? AND endpoint = ? AND p256dh = ? AND auth = ?').run(s.id, s.endpoint, s.p256dh, s.auth);
+    }
   });
   return { sent: results.filter((r) => r.status === 'fulfilled').length, failed: results.filter((r) => r.status === 'rejected').map((r) => r.reason.message), total: subs.length };
 }

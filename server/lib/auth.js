@@ -20,6 +20,21 @@ export function verifyPassword(password, stored) {
   return crypto.timingSafeEqual(key, expected);
 }
 
+// The same check without blocking the event loop: scrypt runs on libuv's thread pool.
+const scryptAsync = (pw, salt, len, opts) => new Promise((res, rej) => crypto.scrypt(pw, salt, len, opts, (e, k) => (e ? rej(e) : res(k))));
+const DUMMY_HASH = hashPassword('timing-dummy');
+
+/** Async password check for sign-in. Unknown users are checked against a dummy hash, so they take as long. */
+export async function verifyPasswordAsync(password, stored) {
+  const known = typeof stored === 'string';
+  const parts = (known ? stored : DUMMY_HASH).split('$');
+  if (parts.length !== 6 || parts[0] !== 'scrypt') return false;
+  const [, N, r, p, saltB64, keyB64] = parts;
+  const expected = Buffer.from(keyB64, 'base64');
+  const key = await scryptAsync(password, Buffer.from(saltB64, 'base64'), expected.length, { N: +N, r: +r, p: +p });
+  return known && crypto.timingSafeEqual(key, expected);
+}
+
 export function sha256(s) {
   return crypto.createHash('sha256').update(s).digest('hex');
 }
@@ -67,9 +82,18 @@ export class RateLimiter {
     this.max = max;
     this.windowMs = windowMs;
     this.hits = new Map();
+    this.lastSweep = Date.now();
+  }
+  // Drop keys whose attempts have all expired, at most once per window.
+  // Active lockouts keep their recent attempts, so they're never evicted early.
+  sweep(now) {
+    if (now - this.lastSweep < this.windowMs) return;
+    this.lastSweep = now;
+    for (const [k, list] of this.hits) if (!list.some((t) => now - t < this.windowMs)) this.hits.delete(k);
   }
   check(key) {
     const now = Date.now();
+    this.sweep(now);
     const list = (this.hits.get(key) || []).filter((t) => now - t < this.windowMs);
     this.hits.set(key, list);
     return list.length < this.max;

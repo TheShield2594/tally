@@ -81,6 +81,10 @@ function address(s) {
 }
 
 export async function sendMail(opts, message) {
+  // A line break in an address would let it smuggle extra SMTP commands or headers.
+  for (const v of [message.from, ...[].concat(message.to)]) {
+    if (/[\r\n]/.test(String(v ?? ''))) throw new Error('Email addresses can’t contain line breaks');
+  }
   const port = +opts.port || (opts.secure ? 465 : 587);
   let socket = await connect({ ...opts, port, secure: !!opts.secure });
   let r = reader(socket);

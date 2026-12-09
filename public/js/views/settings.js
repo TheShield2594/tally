@@ -134,12 +134,13 @@ async function currencies(ctx) {
       h('div', { class: 'form-actions spread' },
         h('span', { class: 'muted small' }, rates_updated ? `Last fetched ${new Date(rates_updated).toLocaleString()}` : 'Rates are set by hand until you fetch them.'),
         h('button', { class: 'btn btn-ghost', onclick: async (e) => {
-          e.currentTarget.disabled = true;
+          const btn = e.currentTarget;
+          btn.disabled = true;
           try {
             const r = await api.post('/api/currencies/refresh');
             toast(r.missing?.length ? `Updated ${r.updated}. No rate for ${r.missing.join(', ')}` : `Updated ${r.updated} rate${r.updated === 1 ? '' : 's'}`);
             draw();
-          } catch (err) { toast(err.message, 'error'); e.currentTarget.disabled = false; }
+          } catch (err) { toast(err.message, 'error'); btn.disabled = false; }
         } }, icon('refresh', 16), 'Fetch today’s rates'))));
   };
   await draw();
@@ -196,9 +197,17 @@ async function drawBrowser(ctx, el) {
     current = await reg?.pushManager.getSubscription();
   }
   const here = current && devices.find((d) => d.endpoint === current.endpoint);
+  // A browser holds one notification registration. If it isn't this account's, it
+  // belongs to another account signed in here before.
+  const taken = !!current && !here;
 
   const enable = async (e) => {
     const btn = e.currentTarget;
+    if (taken && !await confirmDialog({
+      title: 'Move notifications to this account?',
+      text: 'This browser already gets notifications for another Tally account. Turning them on here stops that account’s notifications in this browser.',
+      confirm: 'Move them here',
+    })) return;
     btn.disabled = true;
     try {
       if (await Notification.requestPermission() !== 'granted') throw new Error('Notifications are blocked for this site. Allow them in the browser’s site settings, then try again.');
@@ -234,9 +243,14 @@ async function drawBrowser(ctx, el) {
     status || h('div', { class: 'form-actions start' },
       here
         ? [h('span', { class: 'badge badge-saved' }, icon('check', 12), 'On for this browser'),
-          h('button', { class: 'btn btn-ghost', onclick: async (e) => { e.currentTarget.disabled = true; try { await api.post('/api/push/test'); toast('Sent; it should appear in a moment'); } catch (err) { toast(err.message, 'error'); } e.currentTarget.disabled = false; } }, 'Send test'),
+          h('button', { class: 'btn btn-ghost', onclick: async (e) => {
+            const btn = e.currentTarget;
+            btn.disabled = true;
+            try { await api.post('/api/push/test', { endpoint: current.endpoint }); toast('Sent; it should appear in a moment'); } catch (err) { toast(err.message, 'error'); } finally { btn.disabled = false; }
+          } }, 'Send test'),
           h('button', { class: 'btn btn-ghost', onclick: disable }, 'Turn off')]
-        : h('button', { class: 'btn btn-primary', onclick: enable }, icon('bell', 16), 'Turn on notifications')),
+        : [taken ? h('p', { class: 'muted small' }, 'This browser gets notifications for another account signed in here before.') : null,
+          h('button', { class: 'btn btn-primary', onclick: enable }, icon('bell', 16), 'Turn on notifications')]),
     devices.filter((d) => d !== here).length ? h('ul', { class: 'edit-list' }, devices.filter((d) => d !== here).map((d) => h('li',
       icon('bell', 16),
       h('span', { class: 'grow' }, d.label || 'Another browser', h('small', { class: 'muted' }, ` · since ${fmtDate(d.created_at.slice(0, 10))}`)),
@@ -345,7 +359,12 @@ async function account(ctx) {
     try { await api.post('/api/settings/password', Object.fromEntries(new FormData(form))); form.reset(); toast('Password changed'); } catch (err) { showFormError(form, err); }
   });
   const twoFactor = h('div');
-  await drawTwoFactor(ctx, twoFactor);
+  const loadTwoFactor = () => drawTwoFactor(ctx, twoFactor).catch((err) => {
+    if (err.status === 401) throw err;
+    mount(twoFactor, card('Two-factor sign-in', null, h('p', { class: 'muted' }, `Couldn’t load: ${err.message}`),
+      h('div', { class: 'form-actions start' }, h('button', { class: 'btn btn-ghost', onclick: loadTwoFactor }, 'Retry'))));
+  });
+  await loadTwoFactor();
   return h('div', { class: 'stack' },
     card('Account', `Signed in as ${ctx.user.username}${ctx.user.is_admin ? ' (admin)' : ''}.`, form),
     twoFactor,
@@ -387,24 +406,39 @@ async function setupTwoFactor() {
   if (!password) return false;
   let setup;
   try { setup = await api.post('/api/settings/2fa/setup', { password }); } catch (err) { toast(err.message, 'error'); return false; }
+  // While "Turn on" is in flight the dialog can't be dismissed, so the one-time
+  // recovery codes in the answer always reach the next step.
+  let pending = false;
   const codes = await openDialog((close) => {
     const code = h('input', { name: 'code', autocomplete: 'one-time-code', inputmode: 'numeric', maxlength: 7, required: true, class: 'code-input', autofocus: true });
     const form = h('form', { class: 'dialog-body form' },
       h('header', { class: 'dialog-head' }, h('h2', 'Scan with your authenticator app'), h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Close', onclick: () => close() }, icon('x'))),
       h('div', { class: 'qr-row' },
-        h('img', { src: setup.qr, alt: 'QR code for your authenticator app', class: 'qr', width: 196, height: 196 }),
+        setup.qr ? h('img', { src: setup.qr, alt: 'QR code for your authenticator app', class: 'qr', width: 196, height: 196 }) : null,
         h('div', { class: 'stack-sm' },
           h('p', { class: 'muted small' }, 'Can’t scan? Enter this key in the app instead:'),
           h('code', { class: 'secret' }, setup.secret.match(/.{1,4}/g).join(' ')),
           h('a', { href: setup.otpauth, class: 'small' }, 'Open in an authenticator app on this device'))),
       field('Then enter the 6-digit code it shows', code),
       h('div', { class: 'dialog-actions' }, h('button', { type: 'button', class: 'btn btn-ghost', onclick: () => close() }, 'Cancel'), h('button', { class: 'btn btn-primary' }, 'Turn on')));
+    const buttons = () => form.querySelectorAll('button');
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
-      try { close((await api.post('/api/settings/2fa/enable', { code: code.value })).recovery_codes); } catch (err) { showFormError(form, err); }
+      if (pending) return;
+      pending = true;
+      buttons().forEach((b) => (b.disabled = true));
+      try {
+        const res = await api.post('/api/settings/2fa/enable', { code: code.value });
+        pending = false;
+        close(res.recovery_codes);
+      } catch (err) {
+        pending = false;
+        buttons().forEach((b) => (b.disabled = false));
+        showFormError(form, err);
+      }
     });
     return form;
-  }, { label: 'Set up two-factor sign-in' });
+  }, { label: 'Set up two-factor sign-in', canDismiss: () => !pending });
   if (!codes) return false;
   await showRecovery(codes);
   toast('Two-factor sign-in is on');

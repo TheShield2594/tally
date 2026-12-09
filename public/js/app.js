@@ -42,7 +42,12 @@ const ctx = {
   },
   refresh: () => render({ keepScroll: true }),
   async signOut() {
-    await api.post('/api/auth/logout').catch(() => {});
+    try {
+      await api.post('/api/auth/logout');
+    } catch (err) {
+      // Still signed in on the server: say so rather than appearing to sign out.
+      if (err.status !== 401) { toast(`Couldn’t sign out: ${err.message}`, 'error'); return; }
+    }
     location.hash = '#/';
     boot();
   },
@@ -65,7 +70,7 @@ function buildShell() {
     h('a', { class: 'skip', href: '#main', onclick: (e) => { e.preventDefault(); content.focus(); } }, 'Skip to content'),
     h('header', { class: 'topbar' },
       h('a', { class: 'brand', href: '#/', 'aria-label': 'Tally home' }, logo(30), h('span', { class: 'wordmark' }, 'Tally')),
-      h('nav', { class: 'tabs', 'aria-label': 'Main' }, NAV.map(([key, label, ic, href]) => h('a', { href, dataset: { key } }, icon(ic, 18), h('span', label)))),
+      h('nav', { class: 'tabs', 'aria-label': 'Main' }, NAV.map(([key, label, ic, href]) => h('a', { href, 'aria-label': label, dataset: { key } }, icon(ic, 18), h('span', label)))),
       h('div', { class: 'topbar-end' },
         ctx.user?.demo ? h('span', { class: 'demo-pill', title: 'Sample data. It resets every hour.' }, 'Demo') : null,
         h('button', { class: 'btn btn-primary hide-sm', onclick: add }, icon('plus', 18), 'Add subscription'),
@@ -123,7 +128,13 @@ async function boot() {
     let saved = 'system';
     try { saved = localStorage.getItem('tally-theme') || 'system'; } catch {}
     applyTheme(saved);
-    const status = await api.get('/api/auth/status');
+    let status;
+    try {
+      status = await api.get('/api/auth/status');
+    } catch (e) {
+      mount(app, h('div', { class: 'boot' }, h('p', `Can’t reach the server: ${e.message}`), h('button', { class: 'btn btn-ghost', onclick: boot }, 'Retry')));
+      return;
+    }
     mount(app, authScreen(status, () => boot()));
   }
 }

@@ -51,7 +51,10 @@ services:
     environment:
       TZ: America/New_York
     volumes:
-      - ./data:/data
+      - tally-data:/data
+
+volumes:
+  tally-data:
 ```
 
 ```bash
@@ -60,11 +63,14 @@ docker compose up -d
 
 Open http://localhost:8080 and create the first account. It becomes the admin.
 
+Data lives in the `tally-data` volume. To keep it in a folder on the host instead, create the folder first and hand it to the app's user (`mkdir -p data && sudo chown 1000:1000 data`), then mount `./data:/data`; a folder Docker creates for you is owned by root and Tally can't write to it.
+
 ### Demo
 
 Run a public demo with `DEMO=1`. The sign-in page offers a **Try the demo** button, and anyone can sign in with **demo** / **demo**.
 
 ```bash
+docker build -t tally .
 docker run -d -p 8080:8080 -e DEMO=1 tally
 ```
 
@@ -143,7 +149,7 @@ curl -H "Authorization: Bearer tly_..." http://localhost:8080/api/subscriptions
 
 ```bash
 npm run dev     # restarts on changes
-npm test        # 53 tests: billing math, API, permissions, imports, reminders, email, 2FA, push encryption, demo mode
+npm test        # 60 tests: billing math, API, permissions, imports, reminders, email, 2FA, push encryption, demo mode
 ```
 
 The server is plain Node.js (`node:http` and the built-in `node:sqlite`) in `server/`. The interface is HTML, CSS and JavaScript modules in `public/`, with no build step. Colors are defined once at the top of `public/app.css`.

@@ -205,7 +205,7 @@ async function drawBrowser(ctx, el) {
   // belongs to another account signed in here before.
   const taken = !!current && !here;
 
-  const enable = async (e) => {
+  const turnOn = async (e) => {
     const btn = e.currentTarget;
     if (taken && !await confirmDialog({
       title: 'Move notifications to this account?',
@@ -227,7 +227,7 @@ async function drawBrowser(ctx, el) {
       enable(btn);
     }
   };
-  const disable = async () => {
+  const turnOff = async () => {
     await api.post('/api/push/unsubscribe', { endpoint: current.endpoint });
     await current.unsubscribe().catch(() => {});
     toast('Notifications off for this browser');
@@ -252,9 +252,9 @@ async function drawBrowser(ctx, el) {
             btn.disabled = true;
             try { await api.post('/api/push/test', { endpoint: current.endpoint }); toast('Sent; it should appear in a moment'); } catch (err) { toast(err.message, 'error'); } finally { enable(btn); }
           } }, 'Send test'),
-          h('button', { class: 'btn btn-ghost', onclick: disable }, 'Turn off')]
+          h('button', { class: 'btn btn-ghost', onclick: turnOff }, 'Turn off')]
         : [taken ? h('p', { class: 'muted small' }, 'This browser gets notifications for another account signed in here before.') : null,
-          h('button', { class: 'btn btn-primary', onclick: enable }, icon('bell', 16), 'Turn on notifications')]),
+          h('button', { class: 'btn btn-primary', onclick: turnOn }, icon('bell', 16), 'Turn on notifications')]),
     devices.filter((d) => d !== here).length ? h('ul', { class: 'edit-list' }, devices.filter((d) => d !== here).map((d) => h('li',
       icon('bell', 16),
       h('span', { class: 'grow' }, d.label || 'Another browser', h('small', { class: 'muted' }, ` · since ${fmtDate(d.created_at.slice(0, 10))}`)),

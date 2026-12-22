@@ -441,6 +441,8 @@ details.more > div + div, details.more > .field { margin-top: 14px; }
 .chart .hatch-bg { fill: var(--chart-soft); }
 .chart .hatch-line { stroke: var(--chart-fill); stroke-width: 1.5; opacity: 0.55; }
 .chart-data { margin-top: 8px; padding: 0 4px; font-size: 14px; }
+.table-scroll { overflow-x: auto; }
+.table-scroll:focus-visible { outline-offset: -2px; }
 .chart-data summary { cursor: pointer; color: var(--link); font-weight: 550; padding: 4px 0; }
 .chart-data tbody th { font: inherit; text-transform: none; letter-spacing: 0; color: inherit; padding: 6px 8px 6px 0; border-top: 1px solid var(--line); }
 .legend { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }

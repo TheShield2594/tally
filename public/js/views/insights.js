@@ -96,12 +96,12 @@ function monthChart(months, cur) {
 /** The chart's numbers as text, for anyone who can't see it or can't hover over the bars. */
 function monthTable(months, cur) {
   return h('details', { class: 'chart-data' }, h('summary', 'Show the figures as a table'),
-    h('table', { class: 'table' },
+    h('div', { class: 'table-scroll', tabindex: 0, role: 'region', 'aria-label': 'Spending by month, figures' }, h('table', { class: 'table' },
       h('thead', h('tr', ['Month', 'Paid', 'Expected'].map((t) => h('th', { scope: 'col' }, t)))),
       h('tbody', months.map((m, i) => h('tr',
         h('th', { scope: 'row' }, label(m.month, true)),
         h('td', m.paid ? money(m.paid, cur) : '–'),
-        h('td', i >= 11 && m.projected ? money(m.projected, cur) : '–'))))));
+        h('td', i >= 11 && m.projected ? money(m.projected, cur) : '–')))))));
 }
 
 function roundTop(x, y, w, hgt, r) {

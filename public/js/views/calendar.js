@@ -18,12 +18,13 @@ export async function calendar(ctx) {
   const wrap = h('div', { class: 'page' });
 
   let latest = 0;
+  // Resolves to the month's name once drawn, or null if a newer request took over.
   const load = async () => {
     // Only the newest request may draw, so quick clicks can't mix two months.
     const ticket = ++latest;
     const month = current;
     const data = await api.get(`/api/calendar?month=${month}`);
-    if (ticket !== latest) return;
+    if (ticket !== latest) return null;
     const title = parseDate(`${month}-01`).toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
     const byDay = new Map();
     for (const e of data.events) (byDay.get(e.date) || byDay.set(e.date, []).get(e.date)).push(e);
@@ -68,14 +69,15 @@ export async function calendar(ctx) {
         h('div', { class: 'cal-grid' }, cells)),
       h('section', { class: 'card cal-agenda' }, h('header', { class: 'card-head' }, h('h2', 'This month')), agenda),
       h('p', { class: 'muted small' }, 'Want these in your own calendar app? Turn on the calendar feed in ', h('a', { href: '#/settings/integrations' }, 'Settings → Integrations'), '.'));
+    return title;
   };
   // Move to another month; if it can't load, stay on the one that's shown.
   const go = async (month) => {
     const shown = current;
     current = month;
     try {
-      await load();
-      if (current === month) announce(parseDate(`${month}-01`).toLocaleDateString(undefined, { month: 'long', year: 'numeric' }));
+      const drawn = await load();
+      if (drawn && wrap.isConnected) announce(drawn);
     } catch (err) {
       if (current === month) current = shown;
       toast(`Couldn’t load that month: ${err.message}`, 'error');

@@ -234,6 +234,12 @@ export function openDialog(build, { className = '', label, canDismiss = () => tr
       resolve(value);
     });
     dlg.addEventListener('cancel', (e) => { if (!canDismiss()) e.preventDefault(); });
+    // In Chromium, Escape in a date field cancels every open dialog, so close just this one ourselves.
+    dlg.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape' || e.isComposing) return;
+      e.preventDefault();
+      if (canDismiss()) close();
+    });
     dlg.addEventListener('click', (e) => { if (e.target === dlg && canDismiss()) close(); });
     dlg.append(build(close), toasts);
     const heading = !label && dlg.querySelector('h2');

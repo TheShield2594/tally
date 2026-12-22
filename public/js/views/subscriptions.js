@@ -8,7 +8,7 @@ const state = { q: '', status: 'active', category: '', sort: 'next' };
 export async function subscriptions(ctx) {
   const { subscriptions: all, currency } = await api.get('/api/subscriptions');
   const listEl = h('div');
-  const totals = h('p', { class: 'muted' });
+  const totals = h('p', { class: 'muted', role: 'status' });
 
   const render = () => {
     const q = state.q.trim().toLowerCase();

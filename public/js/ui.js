@@ -32,10 +32,48 @@ function append(el, children) {
   }
 }
 
+/** Replace what's in `el`. If focus was inside, it moves to the matching new control. */
 export function mount(el, ...children) {
+  const key = focusKey(el);
   el.replaceChildren();
   append(el, children);
+  restoreFocus(el, key);
   return el;
+}
+
+// ---------- keeping keyboard focus across redraws ----------
+const FOCUSABLE = 'a[href], button, input, select, textarea, summary';
+// Browsers drop focus when a control is disabled or removed, so remember where it was.
+let lastFocused = null;
+document.addEventListener('focusin', (e) => { lastFocused = e.target; });
+
+const focusLost = () => !document.activeElement || document.activeElement === document.body;
+const focusId = (el) => `${el.tagName}|${el.dataset.focus || el.getAttribute('aria-label') || el.getAttribute('name') || el.textContent}`;
+
+/** Describes the focused control inside `el`, so its replacement can be found. Null if focus is elsewhere. */
+export function focusKey(el) {
+  const held = focusLost() ? lastFocused : document.activeElement;
+  if (!held || held === el || !el.isConnected || !el.contains(held)) return null;
+  const id = focusId(held);
+  return { id, nth: [...el.querySelectorAll(FOCUSABLE)].filter((e) => focusId(e) === id).indexOf(held) };
+}
+
+/** Focus the control `key` describes or, if it's gone, the nearest heading. */
+export function restoreFocus(el, key) {
+  if (!key || !el.isConnected) return;
+  const same = [...el.querySelectorAll(FOCUSABLE)].filter((e) => focusId(e) === key.id && !e.disabled);
+  let target = same[key.nth] || same[0];
+  if (!target) {
+    target = el.querySelector('h1, h2') || el.closest('main, dialog');
+    if (target && !target.hasAttribute('tabindex')) target.setAttribute('tabindex', '-1');
+  }
+  target?.focus({ preventScroll: true });
+}
+
+/** Turn a button back on after its work is done, giving back the focus it lost while disabled. */
+export function enable(btn) {
+  btn.disabled = false;
+  if (focusLost() && lastFocused === btn) btn.focus({ preventScroll: true });
 }
 
 // ---------- icons (simple strokes, drawn for this app) ----------
@@ -154,13 +192,24 @@ export function spinner() {
 }
 
 // ---------- toast ----------
-let toastHost;
+// Screen readers only announce changes to a live region that's already on the page, and an open
+// modal dialog hides everything outside it. So the page and each dialog have their own region.
+const liveRegion = (cls) => h('div', { class: cls, role: 'status', 'aria-live': 'polite' });
+const pageToasts = document.body.appendChild(liveRegion('toasts'));
+const announcer = document.body.appendChild(liveRegion('sr-only'));
+const toastHost = () => [...document.querySelectorAll('dialog[open] > .toasts')].pop() || pageToasts;
+
 export function toast(message, kind = 'ok') {
-  toastHost ??= document.body.appendChild(h('div', { class: 'toasts', role: 'status', 'aria-live': 'polite' }));
   const t = h('div', { class: ['toast', `toast-${kind}`] }, message);
-  toastHost.append(t);
-  setTimeout(() => t.classList.add('out'), 3200);
-  setTimeout(() => t.remove(), 3600);
+  toastHost().append(t);
+  const shown = kind === 'error' ? 8000 : 4000;
+  setTimeout(() => t.classList.add('out'), shown);
+  setTimeout(() => t.remove(), shown + 400);
+}
+
+/** Tell screen readers about a change that sighted people can see. */
+export function announce(message) {
+  announcer.textContent = message;
 }
 
 // ---------- dialogs ----------
@@ -169,12 +218,29 @@ export function toast(message, kind = 'ok') {
 export function openDialog(build, { className = '', label, canDismiss = () => true } = {}) {
   return new Promise((resolve) => {
     const dlg = h('dialog', { class: ['dialog', className], 'aria-label': label });
+    const toasts = liveRegion('toasts');
+    const opener = focusLost() ? lastFocused : document.activeElement;
+    const openerKey = focusKey(document.getElementById('app'));
     let value;
     const close = (v) => { value = v; dlg.close(); };
-    dlg.addEventListener('close', () => { dlg.remove(); resolve(value); });
+    dlg.addEventListener('close', () => {
+      dlg.remove();
+      toastHost().append(...toasts.childNodes); // messages outlive the dialog they came from
+      if (focusLost()) {
+        lastFocused = opener;
+        if (opener?.isConnected) opener.focus();
+        else restoreFocus(document.getElementById('app'), openerKey);
+      }
+      resolve(value);
+    });
     dlg.addEventListener('cancel', (e) => { if (!canDismiss()) e.preventDefault(); });
     dlg.addEventListener('click', (e) => { if (e.target === dlg && canDismiss()) close(); });
-    dlg.append(build(close));
+    dlg.append(build(close), toasts);
+    const heading = !label && dlg.querySelector('h2');
+    if (heading) {
+      heading.id = uid('dialog');
+      dlg.setAttribute('aria-labelledby', heading.id);
+    }
     document.body.append(dlg);
     dlg.showModal();
     dlg.querySelector('[autofocus]')?.focus();
@@ -190,9 +256,12 @@ export function confirmDialog({ title, text, confirm = 'Confirm', danger = false
       h('button', { class: ['btn', danger ? 'btn-danger' : 'btn-primary'], type: 'button', autofocus: true, onclick: () => close(true) }, confirm))));
 }
 
+const uid = (prefix) => `${prefix}-${Math.random().toString(36).slice(2, 9)}`;
+
 export function field(label, control, hint) {
-  const id = control.id || (control.id = `f-${Math.random().toString(36).slice(2, 9)}`);
-  return h('div', { class: 'field' }, h('label', { for: id }, label), control, hint && h('small', { class: 'hint' }, hint));
+  const id = control.id || (control.id = uid('f'));
+  if (hint) control.setAttribute('aria-describedby', `${id}-hint`);
+  return h('div', { class: 'field' }, h('label', { for: id }, label), control, hint && h('small', { class: 'hint', id: `${id}-hint` }, hint));
 }
 
 export function select(name, options, value, attrs = {}) {
@@ -202,11 +271,22 @@ export function select(name, options, value, attrs = {}) {
 /** Show a server validation error next to the matching field, or as a toast. */
 export function showFormError(form, err) {
   form.querySelectorAll('.field-error').forEach((e) => e.remove());
-  form.querySelectorAll('[aria-invalid]').forEach((e) => e.removeAttribute('aria-invalid'));
+  form.querySelectorAll('[aria-invalid]').forEach((e) => {
+    e.removeAttribute('aria-invalid');
+    const rest = (e.getAttribute('aria-describedby') || '').split(' ').filter((id) => id && !id.endsWith('-error'));
+    if (rest.length) e.setAttribute('aria-describedby', rest.join(' ')); else e.removeAttribute('aria-describedby');
+  });
   const input = err.field && form.querySelector(`[name="${err.field}"]`);
-  if (input) {
+  const box = input?.closest('.field');
+  if (box) {
+    input.id ||= uid('f');
+    const id = `${input.id}-error`;
+    box.append(h('small', { class: 'field-error', id }, err.message));
     input.setAttribute('aria-invalid', 'true');
-    input.closest('.field')?.append(h('small', { class: 'field-error' }, err.message));
+    input.setAttribute('aria-describedby', [id, input.getAttribute('aria-describedby')].filter(Boolean).join(' '));
+    // An error in "More options" can't take focus while that section is closed.
+    const section = input.closest('details');
+    if (section) section.open = true;
     input.focus();
   } else {
     toast(err.message, 'error');

@@ -61,7 +61,7 @@ function monthChart(months, cur) {
   const max = niceMax(Math.max(...vals, 1));
   const bw = (W - padL) / months.length;
   const y = (v) => padT + (H - padT - padB) * (1 - v / max);
-  const svg = h('svg', { viewBox: `0 0 ${W} ${H}`, class: 'chart', role: 'img', 'aria-label': 'Monthly spending, past and projected' },
+  const svg = h('svg', { viewBox: `0 0 ${W} ${H}`, class: 'chart', role: 'img', 'aria-label': 'Monthly spending, past and projected. The figures are in the table that follows.' },
     h('defs', h('pattern', { id: 'hatch', width: 6, height: 6, patternUnits: 'userSpaceOnUse', patternTransform: 'rotate(45)' },
       h('rect', { width: 6, height: 6, class: 'hatch-bg' }), h('line', { x1: 0, y1: 0, x2: 0, y2: 6, class: 'hatch-line' }))));
   for (let i = 0; i <= 4; i++) {
@@ -90,7 +90,18 @@ function monthChart(months, cur) {
     svg.append(g);
   });
   svg.append(h('line', { x1: padL, x2: W, y1: H - padB, y2: H - padB, class: 'baseline' }));
-  return h('div', { class: 'chart-wrap' }, svg);
+  return h('div', { class: 'chart-wrap' }, svg, monthTable(months, cur));
+}
+
+/** The chart's numbers as text, for anyone who can't see it or can't hover over the bars. */
+function monthTable(months, cur) {
+  return h('details', { class: 'chart-data' }, h('summary', 'Show the figures as a table'),
+    h('div', { class: 'table-scroll', tabindex: 0, role: 'region', 'aria-label': 'Spending by month, figures' }, h('table', { class: 'table' },
+      h('thead', h('tr', ['Month', 'Paid', 'Expected'].map((t) => h('th', { scope: 'col' }, t)))),
+      h('tbody', months.map((m, i) => h('tr',
+        h('th', { scope: 'row' }, label(m.month, true)),
+        h('td', m.paid ? money(m.paid, cur) : '–'),
+        h('td', i >= 11 && m.projected ? money(m.projected, cur) : '–')))))));
 }
 
 function roundTop(x, y, w, hgt, r) {

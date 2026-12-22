@@ -1,6 +1,6 @@
 // Keeps the app shell available offline. Data always comes from the network.
 const CACHE = 'tally-v2';
-const SHELL = ['/', '/app.css', '/js/app.js', '/js/ui.js', '/js/api.js', '/js/theme.js', '/js/subscription.js',
+const SHELL = ['/', '/app.css', '/js/app.js', '/js/ui.js', '/js/api.js', '/js/theme.js', '/js/shortcuts.js', '/js/subscription.js',
   '/js/views/overview.js', '/js/views/subscriptions.js', '/js/views/calendar.js', '/js/views/insights.js',
   '/js/views/settings.js', '/js/views/auth.js', '/assets/logo.svg'];
 

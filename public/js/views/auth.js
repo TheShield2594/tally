@@ -1,4 +1,4 @@
-import { h, icon, logo, field, showFormError, toast } from '../ui.js';
+import { h, icon, logo, field, showFormError, toast, enable } from '../ui.js';
 import { api } from '../api.js';
 
 export function authScreen(status, onDone) {
@@ -31,7 +31,7 @@ export function authScreen(status, onDone) {
         h('button', { type: 'button', class: 'btn btn-primary btn-block', onclick: async (e) => {
           const btn = e.currentTarget;
           btn.disabled = true;
-          try { await signIn({ username: demo.username, password: demo.password }); } catch (err) { toast(err.message, 'error'); btn.disabled = false; }
+          try { await signIn({ username: demo.username, password: demo.password }); } catch (err) { toast(err.message, 'error'); enable(btn); }
         } }, 'Try the demo', icon('right', 18))) : null,
       field('Username', h('input', { name: 'username', autocomplete: 'username', required: true, autofocus: !demo, autocapitalize: 'none', spellcheck: 'false' })),
       field('Password', h('input', { name: 'password', type: 'password', autocomplete: setup || register ? 'new-password' : 'current-password', required: true, minlength: setup || register ? 8 : null }),
@@ -52,7 +52,7 @@ export function authScreen(status, onDone) {
         else await signIn(body);
       } catch (err) {
         showFormError(form, err);
-        btn.disabled = false;
+        enable(btn);
       }
     });
     root.replaceChildren(form);
@@ -96,7 +96,7 @@ export function authScreen(status, onDone) {
         if (err.status === 401 || err.status === 429) { toast(err.message, 'error'); mode = 'login'; draw(); return; }
         showFormError(form, err);
         input.select();
-        btn.disabled = false;
+        enable(btn);
         busy = false;
       }
     });

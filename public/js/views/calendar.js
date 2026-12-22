@@ -1,9 +1,11 @@
-import { h, icon, avatar, money, parseDate, mount, toast } from '../ui.js';
+import { h, icon, avatar, money, parseDate, mount, toast, announce } from '../ui.js';
 import { api } from '../api.js';
 import { openDetail } from '../subscription.js';
 import { pageHead } from './overview.js';
 
 let current = null;
+
+const longDate = (date) => parseDate(date).toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' });
 
 function shift(month, n) {
   const [y, m] = month.split('-').map(Number);
@@ -16,12 +18,13 @@ export async function calendar(ctx) {
   const wrap = h('div', { class: 'page' });
 
   let latest = 0;
+  // Resolves to the month's name once drawn, or null if a newer request took over.
   const load = async () => {
     // Only the newest request may draw, so quick clicks can't mix two months.
     const ticket = ++latest;
     const month = current;
     const data = await api.get(`/api/calendar?month=${month}`);
-    if (ticket !== latest) return;
+    if (ticket !== latest) return null;
     const title = parseDate(`${month}-01`).toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
     const byDay = new Map();
     for (const e of data.events) (byDay.get(e.date) || byDay.set(e.date, []).get(e.date)).push(e);
@@ -38,9 +41,12 @@ export async function calendar(ctx) {
       const date = `${month}-${String(d).padStart(2, '0')}`;
       const evs = byDay.get(date) || [];
       cells.push(h('div', { class: ['cal-cell', date === data.today && 'is-today', date < data.today && 'is-past'] },
-        h('span', { class: 'cal-day' }, d),
-        evs.map((e) => h('button', { type: 'button', class: ['cal-ev', `ev-${e.state}`, `tint-${e.color}`], title: `${e.name} · ${money(e.price, e.currency)}`, onclick: () => openDetail(ctx, e.subscription_id) },
-          h('span', { class: 'cal-ev-name' }, e.name), h('span', { class: 'cal-ev-amt' }, money(e.price, e.currency))))));
+        h('span', { class: 'cal-day' }, d, date === data.today ? h('span', { class: 'sr-only' }, ', today') : null),
+        evs.map((e) => h('button', { type: 'button', class: ['cal-ev', `ev-${e.state}`, `tint-${e.color}`], onclick: () => openDetail(ctx, e.subscription_id) },
+          h('span', { class: 'cal-ev-name' }, e.name), ' ',
+          h('span', { class: 'cal-ev-amt' }, e.state === 'paid' ? icon('check', 11) : null, money(e.price, e.currency)),
+          e.state === 'overdue' ? h('span', { class: 'cal-ev-state' }, ' Overdue') : null,
+          h('span', { class: 'sr-only' }, `${e.state === 'paid' ? ', paid' : e.state === 'overdue' ? '' : ', due'}, ${longDate(date)}`)))));
     }
 
     const agenda = data.events.length
@@ -63,13 +69,15 @@ export async function calendar(ctx) {
         h('div', { class: 'cal-grid' }, cells)),
       h('section', { class: 'card cal-agenda' }, h('header', { class: 'card-head' }, h('h2', 'This month')), agenda),
       h('p', { class: 'muted small' }, 'Want these in your own calendar app? Turn on the calendar feed in ', h('a', { href: '#/settings/integrations' }, 'Settings → Integrations'), '.'));
+    return title;
   };
   // Move to another month; if it can't load, stay on the one that's shown.
   const go = async (month) => {
     const shown = current;
     current = month;
     try {
-      await load();
+      const drawn = await load();
+      if (drawn && wrap.isConnected) announce(drawn);
     } catch (err) {
       if (current === month) current = shown;
       toast(`Couldn’t load that month: ${err.message}`, 'error');

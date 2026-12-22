@@ -1,4 +1,4 @@
-import { h, icon, avatar, money, moneyShort, fmtDate, relDays, badge, emptyState, toast } from '../ui.js';
+import { h, icon, avatar, money, moneyShort, fmtDate, relDays, badge, emptyState, toast, enable } from '../ui.js';
 import { api } from '../api.js';
 import { openForm, openDetail } from '../subscription.js';
 
@@ -27,8 +27,7 @@ export async function overview(ctx) {
 
   const attention = [
     ...d.overdue.map((s) => attnRow(ctx, s, badge(`${-s.days_until} days overdue`, 'overdue'), `was due ${fmtDate(s.next_payment)}`,
-      h('button', { class: 'btn btn-small', onclick: async (e) => {
-        e.stopPropagation();
+      h('button', { type: 'button', class: 'btn btn-small', 'aria-label': `Mark as paid: ${s.name}`, onclick: async (e) => {
         const btn = e.currentTarget;
         if (btn.disabled) return;
         btn.disabled = true; // one payment per click, even on a double click
@@ -38,7 +37,7 @@ export async function overview(ctx) {
           ctx.refresh();
         } catch (err) {
           toast(err.message, 'error');
-          btn.disabled = false;
+          enable(btn);
         }
       } }, 'Mark as paid'))),
     ...d.price_ups.map((s) => attnRow(ctx, s, badge('Price went up', 'overdue', 'up'),
@@ -58,7 +57,7 @@ export async function overview(ctx) {
       h('section', { class: 'card' },
         h('header', { class: 'card-head' }, h('h2', 'Coming up'), h('a', { href: '#/calendar', class: 'link' }, 'Calendar')),
         d.upcoming.length
-          ? h('ul', { class: 'list' }, d.upcoming.map((p) => h('li', null, h('button', { type: 'button', class: 'row', onclick: () => openDetail(ctx, p.subscription_id) },
+          ? h('ul', { class: 'list' }, d.upcoming.map((p) => h('li', null, h('button', { type: 'button', class: 'row', dataset: { focus: `up-${p.subscription_id}` }, onclick: () => openDetail(ctx, p.subscription_id) },
             avatar(p),
             h('span', { class: 'row-main' },
               h('span', { class: 'row-title' }, h('span', { class: 'row-name' }, p.name),
@@ -102,8 +101,9 @@ function gauge(used) {
 }
 
 function attnRow(ctx, s, b, text, action) {
-  return h('li', null, h('div', { class: 'row', role: 'button', tabindex: 0, onclick: () => openDetail(ctx, s.id), onkeydown: (e) => { if (e.key === 'Enter') openDetail(ctx, s.id); } },
+  // The action sits beside the row's button, not inside it, so each works on its own from the keyboard.
+  return h('li', { class: action && 'row-split' }, h('button', { type: 'button', class: 'row', dataset: { focus: `attn-${s.id}` }, onclick: () => openDetail(ctx, s.id) },
     avatar(s),
     h('span', { class: 'row-main' }, h('span', { class: 'row-title' }, h('span', { class: 'row-name' }, s.name), b), h('span', { class: 'row-meta' }, text)),
-    h('span', { class: 'row-amount' }, action || h('strong', money(s.price, s.currency)))));
+    action ? null : h('span', { class: 'row-amount' }, h('strong', money(s.price, s.currency)))), action);
 }

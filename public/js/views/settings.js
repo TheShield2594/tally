@@ -1,4 +1,5 @@
-import { h, icon, money, fmtDate, field, select, colorPicker, toast, confirmDialog, openDialog, showFormError, mount, spinner } from '../ui.js';
+import { h, icon, money, fmtDate, field, select, colorPicker, toast, confirmDialog, openDialog, showFormError, mount, enable } from '../ui.js';
+import { shortcutsOn, setShortcuts } from '../shortcuts.js';
 import { api } from '../api.js';
 import { pageHead } from './overview.js';
 
@@ -16,9 +17,8 @@ const SECTIONS = [
 export async function settings(ctx, section = 'general') {
   const visible = SECTIONS.filter(([, , show]) => !show || show(ctx.user));
   if (!visible.some(([k]) => k === section)) section = 'general';
-  const content = h('div', { class: 'settings-content' }, spinner());
   const view = { general, lists, currencies, reminders, integrations, data, account, admin }[section];
-  view(ctx).then((el) => mount(content, el)).catch((err) => mount(content, h('p', { class: 'card-empty' }, err.message)));
+  const content = h('div', { class: 'settings-content' }, await view(ctx).catch((err) => h('p', { class: 'card-empty' }, err.message)));
   return h('div', { class: 'page' },
     pageHead('Settings'),
     ctx.user.demo ? h('div', { class: 'banner banner-demo' }, icon('sparkle', 18), h('span', 'You’re in the demo. Changing the password, two-factor sign-in, notifications, reminder channels, imports and exchange-rate updates are turned off here.')) : null,
@@ -52,7 +52,10 @@ async function general(ctx) {
       toast('Saved');
     } catch (err) { showFormError(form, err); }
   });
-  return card('General', null, form);
+  const keys = h('input', { type: 'checkbox', checked: shortcutsOn(), onchange: () => { setShortcuts(keys.checked); toast(keys.checked ? 'Shortcut on' : 'Shortcut off'); } });
+  return h('div', { class: 'stack' }, card('General', null, form),
+    card('Keyboard', null, h('label', { class: 'check' }, keys,
+      h('span', h('strong', 'Press N to add a subscription'), h('small', 'Turn this off if you use speech input or press it by accident. Applies to this browser.')))));
 }
 
 // ---------- categories, payment methods, household ----------
@@ -140,7 +143,7 @@ async function currencies(ctx) {
             const r = await api.post('/api/currencies/refresh');
             toast(r.missing?.length ? `Updated ${r.updated}. No rate for ${r.missing.join(', ')}` : `Updated ${r.updated} rate${r.updated === 1 ? '' : 's'}`);
             draw();
-          } catch (err) { toast(err.message, 'error'); btn.disabled = false; }
+          } catch (err) { toast(err.message, 'error'); enable(btn); }
         } }, icon('refresh', 16), 'Fetch today’s rates'))));
   };
   await draw();
@@ -159,9 +162,10 @@ async function reminders(ctx) {
         icon('bell', 18),
         h('span', { class: 'grow' }, h('strong', c.name), h('small', { class: 'muted' }, ` · ${types[c.type]?.label}${c.enabled ? '' : ' · paused'}`)),
         h('button', { class: 'btn btn-small btn-ghost', onclick: async (e) => {
-          e.currentTarget.disabled = true;
+          const btn = e.currentTarget;
+          btn.disabled = true;
           try { await api.post(`/api/channels/${c.id}/test`); toast('Test sent'); } catch (err) { toast(err.message, 'error'); }
-          e.currentTarget.disabled = false;
+          enable(btn);
         } }, 'Send test'),
         h('button', { class: 'icon-btn', 'aria-label': `Edit ${c.name}`, onclick: async () => { if (await channelForm(types, c)) draw(); } }, icon('edit', 16)),
         h('button', { class: 'icon-btn', 'aria-label': `Remove ${c.name}`, onclick: async () => {
@@ -220,7 +224,7 @@ async function drawBrowser(ctx, el) {
       redraw();
     } catch (err) {
       toast(err.message, 'error');
-      btn.disabled = false;
+      enable(btn);
     }
   };
   const disable = async () => {
@@ -246,7 +250,7 @@ async function drawBrowser(ctx, el) {
           h('button', { class: 'btn btn-ghost', onclick: async (e) => {
             const btn = e.currentTarget;
             btn.disabled = true;
-            try { await api.post('/api/push/test', { endpoint: current.endpoint }); toast('Sent; it should appear in a moment'); } catch (err) { toast(err.message, 'error'); } finally { btn.disabled = false; }
+            try { await api.post('/api/push/test', { endpoint: current.endpoint }); toast('Sent; it should appear in a moment'); } catch (err) { toast(err.message, 'error'); } finally { enable(btn); }
           } }, 'Send test'),
           h('button', { class: 'btn btn-ghost', onclick: disable }, 'Turn off')]
         : [taken ? h('p', { class: 'muted small' }, 'This browser gets notifications for another account signed in here before.') : null,
@@ -433,7 +437,7 @@ async function setupTwoFactor() {
         close(res.recovery_codes);
       } catch (err) {
         pending = false;
-        buttons().forEach((b) => (b.disabled = false));
+        buttons().forEach((b) => enable(b));
         showFormError(form, err);
       }
     });
@@ -478,7 +482,7 @@ async function admin(ctx) {
   const draw = async () => {
     const d = await api.get('/api/admin');
     const toggle = h('input', { type: 'checkbox', checked: d.allow_registration, onchange: async () => { await api.put('/api/admin/settings', { allow_registration: toggle.checked }); toast(toggle.checked ? 'Sign-ups open' : 'Sign-ups closed'); } });
-    const add = h('form', { class: 'inline-add wrap' },
+    const add = h('form', { class: 'inline-add' },
       h('input', { name: 'username', placeholder: 'Username', required: true, autocomplete: 'off', 'aria-label': 'Username' }),
       h('input', { name: 'password', type: 'password', placeholder: 'Password (8+)', required: true, autocomplete: 'new-password', 'aria-label': 'Password' }),
       h('label', { class: 'check compact' }, h('input', { type: 'checkbox', name: 'is_admin' }), h('span', 'Admin')),

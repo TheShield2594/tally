@@ -1,5 +1,6 @@
-import { h, icon, logo, mount, spinner, toast } from './ui.js';
+import { h, icon, logo, mount, spinner, toast, focusKey, restoreFocus } from './ui.js';
 import { api } from './api.js';
+import { shortcutsOn } from './shortcuts.js';
 import { openForm } from './subscription.js';
 import { authScreen } from './views/auth.js';
 import { overview } from './views/overview.js';
@@ -38,7 +39,7 @@ const ctx = {
   setUser(u) {
     ctx.user = u;
     applyTheme(u.theme);
-    render();
+    render({ keepScroll: true });
   },
   refresh: () => render({ keepScroll: true }),
   async signOut() {
@@ -95,11 +96,13 @@ async function render({ keepScroll = false } = {}) {
   document.title = `${name === 'overview' ? 'Overview' : name[0].toUpperCase() + name.slice(1)} · Tally`;
   const seq = ++renderSeq;
   const y = scrollY;
+  const key = focusKey(content);
   if (!keepScroll) mount(content, spinner());
   try {
     const el = await VIEWS[name](ctx, arg);
     if (seq !== renderSeq) return;
     mount(content, el);
+    if (!keepScroll && document.activeElement === content) restoreFocus(content, key);
     if (keepScroll) scrollTo(0, y); else scrollTo(0, 0);
   } catch (err) {
     if (seq !== renderSeq) return;
@@ -142,7 +145,7 @@ async function boot() {
 window.addEventListener('hashchange', () => render());
 window.addEventListener('tally:signed-out', () => { if (ctx.user) { toast('Signed out', 'error'); ctx.user = null; boot(); } });
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'n' && ctx.user && !e.metaKey && !e.ctrlKey && !e.altKey && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName) && !document.querySelector('dialog[open]')) {
+  if (e.key === 'n' && shortcutsOn() && ctx.user && !e.metaKey && !e.ctrlKey && !e.altKey && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName) && !document.querySelector('dialog[open]')) {
     e.preventDefault();
     openForm(ctx).then((s) => s && ctx.refresh());
   }

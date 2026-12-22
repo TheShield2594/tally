@@ -25,7 +25,7 @@ Tally is a new app written from scratch. It doesn't use code from other subscrip
 - **Demo mode** with a shared `demo` / `demo` account and sample data that resets itself.
 - **Import and export**: Wallos database, Tally JSON backup, CSV.
 - **API keys** for scripts and home automation.
-- **Light and dark themes**, keyboard friendly (`n` adds a subscription), installable as an app on phones and desktops.
+- **Light and dark themes**, keyboard friendly (`n` adds a subscription; turn it off in Settings), installable as an app on phones and desktops.
 
 ## Screenshots
 

@@ -1,6 +1,6 @@
 // The add/edit form and the details panel, shared by every view.
 import { h, icon, avatar, money, fmtDate, relDays, cycleLabel, perUnit, subBadges, field, select, colorPicker,
-  openDialog, confirmDialog, toast, showFormError, spinner, mount } from './ui.js';
+  openDialog, confirmDialog, toast, showFormError, spinner, mount, enable } from './ui.js';
 import { api } from './api.js';
 
 const today = () => window.tally.today;
@@ -84,7 +84,7 @@ export function openForm(ctx, sub = null) {
       } catch (err) {
         showFormError(form, err);
       } finally {
-        btn.disabled = false;
+        enable(btn);
       }
     });
     return form;
@@ -104,7 +104,7 @@ export function openDetail(ctx, id) {
         const btn = e.currentTarget;
         if (btn.disabled) return;
         btn.disabled = true;
-        try { await fn(); } catch (err) { toast(err.message, 'error'); } finally { btn.disabled = false; }
+        try { await fn(); } catch (err) { toast(err.message, 'error'); } finally { enable(btn); }
       } }, ic && icon(ic, 16), label);
       const done = async () => {
         ctx.refresh();
@@ -190,7 +190,7 @@ export function cancelDialog(s) {
 export function subRow(ctx, s, { onOpen } = {}) {
   const cur = ctx.user.main_currency;
   const meta = [cycleLabel(s.interval_unit, s.interval_count), s.category_name, s.status === 'active' && s.next_payment ? `next ${fmtDate(s.next_payment)}` : null].filter(Boolean).join(' · ');
-  return h('li', null, h('button', { type: 'button', class: ['row', s.status !== 'active' && 'row-dim'], onclick: () => (onOpen ? onOpen(s) : openDetail(ctx, s.id)) },
+  return h('li', null, h('button', { type: 'button', class: ['row', s.status !== 'active' && 'row-dim'], dataset: { focus: `sub-${s.id}` }, onclick: () => (onOpen ? onOpen(s) : openDetail(ctx, s.id)) },
     avatar(s),
     h('span', { class: 'row-main' },
       h('span', { class: 'row-title' }, h('span', { class: 'row-name' }, s.name), h('span', { class: 'badges' }, subBadges(s))),

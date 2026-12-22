@@ -1,9 +1,11 @@
-import { h, icon, avatar, money, parseDate, mount, toast } from '../ui.js';
+import { h, icon, avatar, money, parseDate, mount, toast, announce } from '../ui.js';
 import { api } from '../api.js';
 import { openDetail } from '../subscription.js';
 import { pageHead } from './overview.js';
 
 let current = null;
+
+const longDate = (date) => parseDate(date).toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' });
 
 function shift(month, n) {
   const [y, m] = month.split('-').map(Number);
@@ -38,9 +40,12 @@ export async function calendar(ctx) {
       const date = `${month}-${String(d).padStart(2, '0')}`;
       const evs = byDay.get(date) || [];
       cells.push(h('div', { class: ['cal-cell', date === data.today && 'is-today', date < data.today && 'is-past'] },
-        h('span', { class: 'cal-day' }, d),
-        evs.map((e) => h('button', { type: 'button', class: ['cal-ev', `ev-${e.state}`, `tint-${e.color}`], title: `${e.name} · ${money(e.price, e.currency)}`, onclick: () => openDetail(ctx, e.subscription_id) },
-          h('span', { class: 'cal-ev-name' }, e.name), h('span', { class: 'cal-ev-amt' }, money(e.price, e.currency))))));
+        h('span', { class: 'cal-day' }, d, date === data.today ? h('span', { class: 'sr-only' }, ', today') : null),
+        evs.map((e) => h('button', { type: 'button', class: ['cal-ev', `ev-${e.state}`, `tint-${e.color}`], onclick: () => openDetail(ctx, e.subscription_id) },
+          h('span', { class: 'cal-ev-name' }, e.name), ' ',
+          h('span', { class: 'cal-ev-amt' }, e.state === 'paid' ? icon('check', 11) : null, money(e.price, e.currency)),
+          e.state === 'overdue' ? h('span', { class: 'cal-ev-state' }, ' Overdue') : null,
+          h('span', { class: 'sr-only' }, `${e.state === 'paid' ? ', paid' : e.state === 'overdue' ? '' : ', due'}, ${longDate(date)}`)))));
     }
 
     const agenda = data.events.length
@@ -70,6 +75,7 @@ export async function calendar(ctx) {
     current = month;
     try {
       await load();
+      if (current === month) announce(parseDate(`${month}-01`).toLocaleDateString(undefined, { month: 'long', year: 'numeric' }));
     } catch (err) {
       if (current === month) current = shown;
       toast(`Couldn’t load that month: ${err.message}`, 'error');

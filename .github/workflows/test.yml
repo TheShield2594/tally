@@ -30,3 +30,22 @@ jobs:
         run: for f in $(find public -name '*.js'); do node --check "$f"; done
       - name: Run tests
         run: npm test
+
+  accessibility:
+    name: Accessibility
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: test/browser/package-lock.json
+      - name: Install test tools
+        run: npm ci --prefix test/browser
+      - name: Install Chromium
+        working-directory: test/browser
+        run: npx playwright install --with-deps --only-shell chromium
+      - name: Run accessibility checks
+        run: npm run test:a11y

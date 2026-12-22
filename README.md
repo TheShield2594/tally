@@ -152,6 +152,14 @@ npm run dev     # restarts on changes
 npm test        # 62 tests: billing math, API, permissions, imports, reminders, email, 2FA, push encryption, demo mode
 ```
 
+Accessibility checks run the app in a real browser: [axe](https://github.com/dequelabs/axe-core) scans every screen for WCAG 2.2 A and AA failures, and scripted checks cover keyboard use, focus, announcements and narrow screens. They need Playwright, which is kept in `test/browser` so Tally itself still has no packages to install.
+
+```bash
+npm ci --prefix test/browser                                  # once
+npm exec --prefix test/browser -- playwright install chromium # once
+npm run test:a11y
+```
+
 The server is plain Node.js (`node:http` and the built-in `node:sqlite`) in `server/`. The interface is HTML, CSS and JavaScript modules in `public/`, with no build step. Colors are defined once at the top of `public/app.css`.
 
 ## License

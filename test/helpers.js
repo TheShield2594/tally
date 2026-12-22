@@ -5,10 +5,10 @@ import path from 'node:path';
 import { createApp } from '../server/app.js';
 
 /** Start a Tally server on a random port with a fixed "today". */
-export async function startServer({ today = '2026-06-15' } = {}) {
+export async function startServer({ today = '2026-06-15', demo = false } = {}) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tally-test-'));
   const state = { today };
-  const app = createApp({ dataDir, today: () => state.today });
+  const app = createApp({ dataDir, demo, today: () => state.today });
   const server = http.createServer((req, res) => app.handle(req, res));
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${server.address().port}`;

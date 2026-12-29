@@ -38,16 +38,21 @@ export function openForm(ctx, sub = null) {
       if (touched.has(input.name) || (sub && s[input.name])) return;
       input.value = value;
     };
-    // A trial or planned end is worth a reminder, so setting one turns it on (until the person decides otherwise).
+    // A trial or planned end is worth a reminder, so entering one turns it on (until the person decides otherwise).
+    // Dates that were already there don't count: the reminder was left off with those set.
     const syncReminder = () => {
       if (touched.has('notify') || s.notify) return;
-      notifyBox.checked = !!(form.elements.trial_end.value || form.elements.cancel_at.value);
+      notifyBox.checked = ['trial_end', 'cancel_at'].some((name) => {
+        const { value } = form.elements[name];
+        return value && value !== s[name];
+      });
     };
 
     let removeLogo = false;
     const logoField = field('Logo', logoInput, 'PNG, JPEG, WebP or GIF, up to 1 MB. Without one, the service’s logo or the first letter is used.');
     const removeBtn = h('button', { type: 'button', class: 'btn btn-ghost btn-small', onclick: () => {
       removeLogo = !!s.logo;
+      logoInput.value = ''; // a file chosen but not saved yet
       picker.clear();
       syncLogo();
       logoInput.focus();

@@ -167,6 +167,36 @@ describe('with sample data', () => {
     assert.equal(await remind.isChecked(), false);
   });
 
+  test('clearing a date does not turn the reminder on because another date is set', async () => {
+    await app.open(page, 'subscriptions');
+    const headers = { 'X-Tally': '1' };
+    const res = await page.request.post(`${app.server.base}/api/subscriptions`, { headers, data: {
+      name: 'Two dates', price: 5, currency: 'USD', next_payment: '2026-07-01', trial_end: '2026-06-01', cancel_at: '2026-08-01', notify: false } });
+    assert.equal(res.status(), 200);
+    await app.open(page, 'subscriptions');
+    await page.getByRole('button', { name: /^Two dates/ }).click();
+    await page.getByRole('dialog', { name: 'Subscription details' }).getByRole('button', { name: 'Edit' }).click();
+    const form = page.getByRole('dialog', { name: 'Edit Two dates' }).or(page.getByRole('dialog', { name: 'Edit subscription' }));
+    const remind = form.getByLabel('Remind me');
+    await form.getByLabel('Cancel on').fill('');
+    assert.equal(await remind.isChecked(), false);
+    await form.getByLabel('Cancel on').fill('2026-09-01');
+    assert.equal(await remind.isChecked(), true, 'a new date still turns it on');
+  });
+
+  test('"Remove logo" also drops a file chosen but not yet saved', async () => {
+    await app.open(page);
+    await page.keyboard.press('n');
+    const form = page.getByRole('dialog', { name: 'Add subscription' });
+    await form.getByLabel('Name', { exact: true }).fill('spot');
+    await form.getByRole('option', { name: 'Spotify' }).click();
+    await form.getByText('More options').click();
+    const file = form.locator('input[name=logo_file]');
+    await file.setInputFiles({ name: 'logo.png', mimeType: 'image/png', buffer: Buffer.from('png') });
+    await form.getByRole('button', { name: 'Remove logo' }).click();
+    assert.equal(await file.evaluate((e) => e.files.length), 0);
+  });
+
   test('a field error is tied to its field, which gets focus', async () => {
     await app.open(page);
     await page.keyboard.press('n');

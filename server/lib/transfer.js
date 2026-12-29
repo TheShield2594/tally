@@ -4,9 +4,10 @@ import { transaction, plain } from './db.js';
 import { bad } from './http.js';
 import * as D from './dates.js';
 import { COLORS } from './domain.js';
+import { getService, matchService } from '../../public/js/services.js';
 
 const SUB_FIELDS = ['name', 'price', 'currency', 'interval_unit', 'interval_count', 'next_payment', 'billing_day', 'start_date', 'auto_renew',
-  'url', 'notes', 'color', 'notify', 'notify_days', 'status', 'trial_end', 'cancel_at', 'cancelled_at'];
+  'url', 'notes', 'color', 'service', 'notify', 'notify_days', 'status', 'trial_end', 'cancel_at', 'cancelled_at'];
 
 export function exportJson(db, user) {
   const all = (sql) => db.prepare(sql).all(user.id).map(plain);
@@ -118,6 +119,8 @@ export function importJson(db, user, data, { ensureCurrency }) {
         url: cleanUrl(raw.url),
         notes: typeof raw.notes === 'string' ? raw.notes.slice(0, 5000) : null,
         color: COLORS.includes(raw.color) ? raw.color : 'blue',
+        // Files from elsewhere (and older backups) don't name a service, so go by the subscription's name.
+        service: (raw.service === undefined ? matchService(raw.name) : getService(raw.service))?.id ?? null,
         notify: raw.notify ? 1 : 0,
         notify_days: Math.max(0, Math.min(60, Math.round(cleanNum(raw.notify_days, 3)))),
         status: raw.status === 'cancelled' ? 'cancelled' : 'active',
@@ -311,6 +314,7 @@ export function importWallos(db, user, file, { ensureCurrency, today, wallosUser
           url: cleanUrl(s.url),
           notes: [s.notes, s.description].filter((x) => typeof x === 'string' && x.trim()).join('\n\n').slice(0, 5000) || null,
           color: COLORS[count % 4],
+          service: matchService(s.name)?.id ?? null,
           notify: Number(s.notify) ? 1 : 0,
           notify_days: Number(s.notify_days_before) >= 0 ? Math.min(60, Number(s.notify_days_before)) : 3,
           status: inactive ? 'cancelled' : 'active',

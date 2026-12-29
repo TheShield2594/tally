@@ -4,6 +4,7 @@ import http from 'node:http';
 import net from 'node:net';
 import { openDatabase } from '../server/lib/db.js';
 import { runReminders, dueReminders } from '../server/lib/notify.js';
+import { markPaid } from '../server/lib/domain.js';
 import { sendMail } from '../server/lib/smtp.js';
 import { buildIcs } from '../server/lib/ics.js';
 import { parseCsv } from '../server/lib/transfer.js';
@@ -42,6 +43,43 @@ test('reminders go out once per billing date and reach a webhook', async () => {
   assert.equal(got.length, 1, 'nothing is sent twice');
 
   hook.close();
+  db.close();
+});
+
+test('a planned cancellation is announced, and payments it prevents are not', async () => {
+  const db = openDatabase(':memory:');
+  db.prepare(`INSERT INTO users (id, username, password_hash) VALUES (1, 'u', 'x')`).run();
+  const add = db.prepare(`INSERT INTO subscriptions (user_id, name, price, currency, next_payment, billing_day, notify, notify_days, cancel_at) VALUES (1, ?, 5, 'USD', ?, 1, ?, ?, ?)`);
+  add.run('Ends on renewal', '2026-06-17', 1, 3, '2026-06-17');
+  add.run('Renews first', '2026-06-16', 1, 3, '2026-06-18');
+  add.run('Same-day reminders', '2026-07-01', 1, 0, '2026-06-16');
+  add.run('Later', '2026-07-01', 1, 3, '2026-06-30');
+  add.run('Reminders off', '2026-06-17', 0, 3, '2026-06-17');
+  const due = () => dueReminders(db, 1, '2026-06-15').map((i) => `${i.kind}: ${i.line}`).sort();
+  assert.deepEqual(due(), [
+    'cancellation: Ends on renewal: planned to end in 2 days (2026-06-17)',
+    'cancellation: Renews first: planned to end in 3 days (2026-06-18)',
+    'cancellation: Same-day reminders: planned to end tomorrow (2026-06-16)',
+    'payment: Renews first: $5.00 tomorrow (2026-06-16)',
+  ]);
+
+  const hook = http.createServer((req, res) => { req.resume(); res.end('ok'); });
+  await new Promise((r) => hook.listen(0, '127.0.0.1', r));
+  db.prepare(`INSERT INTO channels (user_id, type, name, config) VALUES (1, 'webhook', 'hook', ?)`).run(JSON.stringify({ url: `http://127.0.0.1:${hook.address().port}/` }));
+  await runReminders(db, { today: '2026-06-15' });
+  assert.deepEqual(due(), [], 'nothing is sent twice');
+  hook.close();
+  db.close();
+});
+
+test('paying by hand does not repeat reminders that were already sent', () => {
+  const db = openDatabase(':memory:');
+  db.prepare(`INSERT INTO users (id, username, password_hash) VALUES (1, 'u', 'x')`).run();
+  db.prepare(`INSERT INTO subscriptions (id, user_id, name, price, currency, interval_unit, next_payment, billing_day, notify, auto_renew, trial_end, last_notified) VALUES
+    (1, 1, 'Trial', 5, 'USD', 'month', '2026-06-16', 16, 1, 0, '2026-06-17', '2026-06-16 trial:2026-06-17'),
+    (2, 1, 'Bought early', 5, 'USD', 'once', '2026-06-16', 16, 1, 0, NULL, NULL)`).run();
+  for (const id of [1, 2]) markPaid(db, db.prepare('SELECT * FROM subscriptions WHERE id = ?').get(id), '2026-06-15');
+  assert.deepEqual(dueReminders(db, 1, '2026-06-15'), []);
   db.close();
 });
 

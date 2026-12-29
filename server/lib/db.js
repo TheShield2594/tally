@@ -140,6 +140,9 @@ const MIGRATIONS = [
   `
   CREATE INDEX payments_sub_date ON payments(subscription_id, paid_on);
   `,
+  `
+  ALTER TABLE subscriptions ADD COLUMN service TEXT;
+  `,
 ];
 
 export function openDatabase(file) {

@@ -97,6 +97,76 @@ describe('with sample data', () => {
     assert.ok(names.some((n) => /, paid/.test(n)), names.join('\n'));
   });
 
+  test('a service can be picked with the keyboard and fills in the form', async () => {
+    await app.open(page);
+    await page.keyboard.press('n');
+    const form = page.getByRole('dialog', { name: 'Add subscription' });
+    const name = form.getByRole('combobox', { name: 'Name', exact: true });
+    await name.pressSequentially('disc');
+    const list = form.getByRole('listbox', { name: 'Services' });
+    await list.waitFor();
+    await page.keyboard.press('Escape');
+    await list.waitFor({ state: 'hidden' });
+    assert.equal(await form.isVisible(), true, 'Escape should close only the list');
+    await page.keyboard.press('ArrowDown');
+    const id = await name.getAttribute('aria-activedescendant');
+    assert.equal(await page.locator(`#${id}`).textContent(), 'Discord Nitro');
+    await page.keyboard.press('Enter');
+    assert.equal(await name.inputValue(), 'Discord Nitro');
+    await assertFocused(name, 'focus should stay in the field');
+
+    await form.getByText('More options').click();
+    assert.equal(await form.getByLabel('Website').inputValue(), 'https://discord.com');
+    assert.equal(await form.getByLabel('Category').evaluate((e) => e.selectedOptions[0].text), 'Entertainment');
+    assert.equal(await form.locator('.picker-preview img').count(), 1);
+
+    // Typing something else drops what the service filled in, but not what the person typed.
+    await form.getByLabel('Category').selectOption({ label: 'Other' });
+    await name.fill('Gym');
+    assert.equal(await form.locator('.picker-preview img').count(), 0);
+    assert.equal(await form.getByLabel('Website').inputValue(), '');
+    assert.equal(await form.getByLabel('Category').evaluate((e) => e.selectedOptions[0].text), 'Other');
+  });
+
+  test('a saved service shows its logo, which can be removed', async () => {
+    await app.open(page, 'subscriptions');
+    await page.getByRole('button', { name: 'Add subscription' }).click();
+    const add = page.getByRole('dialog', { name: 'Add subscription' });
+    await add.getByLabel('Name', { exact: true }).fill('spot');
+    await add.getByRole('option', { name: 'Spotify' }).click();
+    await add.getByLabel('Price', { exact: true }).fill('11');
+    await add.getByRole('button', { name: 'Add subscription' }).click();
+    const row = page.getByRole('button', { name: /^Spotify/ });
+    await row.locator('img[src="/services/spotify.svg"]').waitFor();
+
+    await row.click();
+    const details = page.getByRole('dialog', { name: 'Subscription details' });
+    await details.getByRole('button', { name: 'Edit' }).click();
+    const edit = page.getByRole('dialog', { name: 'Edit subscription' });
+    if (!await edit.getByRole('button', { name: 'Remove logo' }).isVisible()) await edit.getByText('More options').click();
+    await edit.getByRole('button', { name: 'Remove logo' }).click();
+    await edit.getByRole('button', { name: 'Save changes' }).click();
+    await edit.waitFor({ state: 'detached' });
+    await details.locator('.sheet-head .avatar', { hasText: 'S' }).waitFor();
+  });
+
+  test('setting a trial end turns the reminder on unless it was turned off', async () => {
+    await app.open(page);
+    await page.keyboard.press('n');
+    const form = page.getByRole('dialog', { name: 'Add subscription' });
+    await form.getByText('More options').click();
+    const remind = form.getByLabel('Remind me');
+    const trial = form.getByLabel('Free trial ends');
+    await trial.fill('2026-07-01');
+    assert.equal(await remind.isChecked(), true);
+    await trial.fill('');
+    assert.equal(await remind.isChecked(), false);
+    await trial.fill('2026-07-01');
+    await remind.uncheck();
+    await trial.fill('2026-07-02');
+    assert.equal(await remind.isChecked(), false);
+  });
+
   test('a field error is tied to its field, which gets focus', async () => {
     await app.open(page);
     await page.keyboard.press('n');

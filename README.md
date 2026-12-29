@@ -11,11 +11,12 @@ Tally is a new app written from scratch. It doesn't use code from other subscrip
 ## Features
 
 - **Subscriptions.** Daily, weekly, monthly or yearly billing, every N periods, plus one-time purchases. Billing on the 31st stays on the last day of shorter months.
+- **Service picker.** Start typing and choose from 180 known services; the name, logo, category, color and website fill in. Anything else can still be typed by hand.
 - **Automatic or manual renewal.** Automatic renewals are logged as payments when their date passes. Manual ones show as overdue until you **Mark as paid**.
 - **Overview.** Monthly and yearly cost, what's left to pay this month, a budget gauge, the next 30 days, and anything that needs a look: overdue bills, price rises, trials ending, cancellations coming up.
 - **Savings.** Cancel with a date and Tally counts the payments you didn't make: "You've saved $312 this year by cancelling 4 subscriptions."
 - **Price history.** Changing a price records it and flags "Price went up" for 90 days.
-- **Free trials** and **planned cancellations**, with reminders.
+- **Free trials** and **planned cancellations**, with reminders that turn on by themselves when you set the date.
 - **Calendar** month view, and a private iCalendar feed for Apple Calendar, Google Calendar or Outlook.
 - **Insights.** Spending by month (logged and expected), by category, by person and by payment method; most expensive subscriptions.
 - **Reminders** as browser notifications (desktop and phone, no third-party service to set up), or by email (SMTP), ntfy, Discord, Slack/Mattermost, Telegram, Gotify, Pushover or any JSON webhook.
@@ -101,7 +102,7 @@ npm start
 
 ## Browser notifications
 
-Open **Settings → Reminders → Turn on notifications** in each browser or phone you want reminders on. Then turn on **Remind me** for the subscriptions you care about. Tally checks once an hour.
+Open **Settings → Reminders → Turn on notifications** in each browser or phone you want reminders on. Then turn on **Remind me** for the subscriptions you care about; it's turned on for you when you enter a trial end or a planned cancellation. Tally checks once an hour.
 
 - Notifications need a secure connection: serve Tally over **https** (or use it on localhost).
 - On iPhone and iPad (iOS 16.4 or later), add Tally to the Home Screen first (Share → Add to Home Screen), then turn notifications on from the Home Screen app.
@@ -125,7 +126,7 @@ docker exec tally node server/cli.js reset-2fa <username>
 2. In Tally, open **Settings → Import & export → Move over from Wallos** and choose the file.
 3. If your Wallos had several accounts, type the username to bring over first.
 
-Subscriptions, prices, billing cycles, next payment dates, categories, payment methods, household members, currencies and rates, notes, websites, reminder settings and cancelled subscriptions all come across. Logos don't; add them again if you want them. Your Wallos install is only read, never changed.
+Subscriptions, prices, billing cycles, next payment dates, categories, payment methods, household members, currencies and rates, notes, websites, reminder settings and cancelled subscriptions all come across. Uploaded logos don't, but services Tally knows by name get theirs. Add any others again if you want them. Your Wallos install is only read, never changed.
 
 ## API
 
@@ -138,10 +139,10 @@ curl -H "Authorization: Bearer tly_..." http://localhost:8080/api/subscriptions
 | Method and path | What it does |
 | --- | --- |
 | `GET /api/subscriptions` | All subscriptions, with monthly cost, days until renewal and flags. |
-| `POST /api/subscriptions` | Add one (`name`, `price`, `currency`, `interval_unit`, `interval_count`, `next_payment`, …). |
+| `POST /api/subscriptions` | Add one (`name`, `price`, `currency`, `interval_unit`, `interval_count`, `next_payment`, `service`, …). |
 | `GET`, `PUT`, `DELETE /api/subscriptions/:id` | Read, change or delete one. |
 | `POST /api/subscriptions/:id/pay` | Log the due payment and move to the next date. |
-| `POST /api/subscriptions/:id/cancel` | Cancel now or on `date`. |
+| `POST /api/subscriptions/:id/cancel` | Cancel now or on `date`; `notify` turns its reminder on or off. |
 | `GET /api/dashboard`, `/api/stats`, `/api/calendar?month=YYYY-MM` | The numbers behind each screen. |
 | `GET /api/export`, `/api/export.csv` | Backup as JSON or CSV. |
 
@@ -149,7 +150,7 @@ curl -H "Authorization: Bearer tly_..." http://localhost:8080/api/subscriptions
 
 ```bash
 npm run dev     # restarts on changes
-npm test        # 62 tests: billing math, API, permissions, imports, reminders, email, 2FA, push encryption, demo mode
+npm test        # 68 tests: billing math, API, permissions, imports, services, reminders, email, 2FA, push encryption, demo mode
 ```
 
 Accessibility checks run the app in a real browser: [axe](https://github.com/dequelabs/axe-core) scans every screen for WCAG 2.2 A and AA failures, and scripted checks cover keyboard use, focus, announcements and narrow screens. They need Playwright, which is kept in `test/browser` so Tally itself still has no packages to install.
@@ -162,6 +163,15 @@ npm run test:a11y
 
 The server is plain Node.js (`node:http` and the built-in `node:sqlite`) in `server/`. The interface is HTML, CSS and JavaScript modules in `public/`, with no build step. Colors are defined once at the top of `public/app.css`.
 
+The service list lives in `scripts/build-services.mjs`. To add one, edit the list and rebuild it from the [Simple Icons](https://simpleicons.org) package:
+
+```bash
+npm pack simple-icons@16.42.0 && tar xzf simple-icons-16.42.0.tgz
+node scripts/build-services.mjs ./package
+```
+
 ## License
 
 [MIT](LICENSE)
+
+Service logos come from [Simple Icons](https://github.com/simple-icons/simple-icons) (CC0; the GitHub Copilot icon is MIT). Names and logos are trademarks of their owners, used only to identify each service; Tally isn't affiliated with or endorsed by them.

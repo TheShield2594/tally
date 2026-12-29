@@ -56,6 +56,10 @@ describe('sample data', { concurrency: true }, () => {
 
         await page.getByRole('button', { name: 'Add subscription' }).click();
         const form = page.getByRole('dialog', { name: 'Add subscription' });
+        await form.getByLabel('Name', { exact: true }).fill('a');
+        await page.keyboard.press('ArrowDown');
+        await assertAccessible(page, `service suggestions (${look})`);
+        await form.getByLabel('Name', { exact: true }).fill('');
         await form.getByText('More options').click();
         await form.getByRole('button', { name: 'Add subscription' }).click();
         await form.getByText('Name is required').waitFor();

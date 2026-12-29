@@ -6,6 +6,7 @@ import { Router, HttpError, bad, notFound, send, serveFile, parseCookies, readJs
 import { openDatabase, transaction, getSetting, setSetting, plain } from './lib/db.js';
 import * as auth from './lib/auth.js';
 import * as D from './lib/dates.js';
+import { getService } from '../public/js/services.js';
 import * as domain from './lib/domain.js';
 import * as v from './lib/validate.js';
 import { CHANNEL_TYPES, redactConfig, deliver, userChannels } from './lib/notify.js';
@@ -294,7 +295,9 @@ export function createApp({
       url: v.url(body.url),
       notes: v.str(body.notes, 'Notes', { max: 5000 }),
       color: v.color(body.color),
-      notify: v.bool(body.notify) ? 1 : 0,
+      service: body.service === undefined ? existing?.service ?? null : getService(body.service)?.id ?? null,
+      // Trials and planned cancellations are easy to forget, so new ones get a reminder unless it's turned down.
+      notify: (body.notify === undefined ? !existing && !!(body.trial_end || body.cancel_at) : v.bool(body.notify)) ? 1 : 0,
       notify_days: v.num(body.notify_days ?? 3, 'Reminder days', { min: 0, max: 60, integer: true }) ?? 3,
       trial_end: v.date(body.trial_end, 'Trial end'),
       cancel_at: v.date(body.cancel_at, 'Cancel on'),
@@ -382,7 +385,8 @@ export function createApp({
     domain.rollForward(db, user.id, today());
     const s = getSub(params.id, user.id);
     if (on > today()) {
-      db.prepare(`UPDATE subscriptions SET cancel_at = ?, updated_at = datetime('now') WHERE id = ?`).run(on, s.id);
+      const notify = body.notify === undefined ? s.notify : v.bool(body.notify) ? 1 : 0;
+      db.prepare(`UPDATE subscriptions SET cancel_at = ?, notify = ?, updated_at = datetime('now') WHERE id = ?`).run(on, notify, s.id);
     } else {
       transaction(db, () => {
         // Cancelling with an earlier date undoes renewals logged after it.

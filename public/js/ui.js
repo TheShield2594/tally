@@ -1,6 +1,8 @@
 // DOM helpers, formatting and shared widgets. Text is always set with
 // textContent, never innerHTML, so names typed by users can't inject markup.
 
+import { getService } from './services.js';
+
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const SVG_TAGS = new Set(['svg', 'path', 'rect', 'g', 'line', 'text', 'circle', 'defs', 'pattern', 'title', 'polyline']);
 
@@ -162,10 +164,12 @@ export function perUnit(unit, count = 1) {
 }
 
 // ---------- pieces ----------
+/** A subscription's picture: its own logo, else the known service's, else its first letter. */
 export function avatar(sub, size = 'md') {
   const letter = (sub.name || '?').trim().charAt(0).toUpperCase();
+  const src = sub.logo ? `/logos/${sub.logo}` : getService(sub.service)?.logo ? `/services/${sub.service}.svg` : null;
   return h('span', { class: ['avatar', `avatar-${size}`, `tint-${sub.color || 'blue'}`], 'aria-hidden': 'true' },
-    sub.logo ? h('img', { src: `/logos/${sub.logo}`, alt: '', loading: 'lazy' }) : letter);
+    src ? h('img', { src, alt: '', loading: 'lazy' }) : letter);
 }
 
 export function badge(text, kind = 'neutral', iconName) {

@@ -137,7 +137,8 @@ function when(days) {
 
 /**
  * Work out which reminders are due for a user today. Each subscription gets at
- * most one payment reminder per billing date (tracked in last_notified).
+ * most one payment reminder per billing date, one per trial and one per planned
+ * cancellation (tracked in last_notified).
  */
 const sentKeys = (s) => (s.last_notified || '').split(' ').filter(Boolean);
 const wasSent = (s, key) => sentKeys(s).includes(key);
@@ -147,13 +148,22 @@ export function dueReminders(db, userId, today) {
   for (const s of listSubscriptions(db, userId, today)) {
     if (s.status !== 'active' || !s.notify) continue;
     const key = s.next_payment;
-    if (s.next_payment && s.days_until >= 0 && s.days_until <= s.notify_days && !wasSent(s, key)) {
+    // Nothing is taken on or after the day a planned cancellation takes effect.
+    const willPay = !s.paid && !(s.cancel_at && s.next_payment >= s.cancel_at);
+    if (willPay && s.next_payment && s.days_until >= 0 && s.days_until <= s.notify_days && !wasSent(s, key)) {
       items.push({ id: s.id, kind: 'payment', key, line: `${s.name}: ${money(s.price, s.currency)} ${when(s.days_until)} (${s.next_payment})` });
     } else if (s.flags.includes('overdue') && !wasSent(s, `overdue:${key}`)) {
       items.push({ id: s.id, kind: 'overdue', key: `overdue:${key}`, line: `${s.name}: ${money(s.price, s.currency)} was due ${s.next_payment}` });
     }
     if (s.trial_end && s.trial_days >= 0 && s.trial_days <= s.notify_days && !wasSent(s, `trial:${s.trial_end}`)) {
       items.push({ id: s.id, kind: 'trial', key: `trial:${s.trial_end}`, line: `${s.name}: free trial ends ${when(s.trial_days)} (${s.trial_end})` });
+    }
+    if (s.cancel_at) {
+      // It's marked cancelled on the day itself, so the day before is the last chance to say so.
+      const days = D.diffDays(today, s.cancel_at);
+      if (days >= 0 && days <= Math.max(1, s.notify_days) && !wasSent(s, `cancel:${s.cancel_at}`)) {
+        items.push({ id: s.id, kind: 'cancellation', key: `cancel:${s.cancel_at}`, line: `${s.name}: planned to end ${when(days)} (${s.cancel_at})` });
+      }
     }
   }
   return items;
@@ -166,11 +176,11 @@ export async function runReminders(db, { today = D.today(), log = console, push 
   const mark = (key, sid) => {
     const keys = sentKeys(get.get(sid) || {}).filter((k) => k !== key);
     keys.push(key);
-    // Keep the newest payment keys, plus the latest trial key on its own so daily
-    // payment reminders can't push it out and repeat the trial reminder.
-    const trial = keys.filter((k) => k.startsWith('trial:')).slice(-1);
-    const others = keys.filter((k) => !k.startsWith('trial:')).slice(-8);
-    set.run([...others, ...trial].join(' '), sid);
+    // Keep the newest payment keys, plus the latest trial and cancellation keys on their own so
+    // daily payment reminders can't push them out and repeat those reminders.
+    const latest = (prefix) => keys.filter((k) => k.startsWith(prefix)).slice(-1);
+    const others = keys.filter((k) => !/^(trial|cancel):/.test(k)).slice(-8);
+    set.run([...others, ...latest('trial:'), ...latest('cancel:')].join(' '), sid);
   };
   for (const { id } of users) {
     try {

@@ -74,7 +74,7 @@ export function markPaid(db, sub, today) {
   transaction(db, () => {
     db.prepare('INSERT INTO payments (subscription_id, user_id, paid_on, amount, currency) VALUES (?, ?, ?, ?, ?)')
       .run(sub.id, sub.user_id, paidOn, sub.price, sub.currency);
-    db.prepare(`UPDATE subscriptions SET next_payment = ?, last_notified = NULL, updated_at = datetime('now') WHERE id = ?`)
+    db.prepare(`UPDATE subscriptions SET next_payment = ?, updated_at = datetime('now') WHERE id = ?`)
       .run(next ?? paidOn, sub.id);
   });
 }
@@ -161,7 +161,7 @@ export function schedule(subs, from, to) {
       ? (s.next_payment >= from && s.next_payment <= end ? [s.next_payment] : [])
       : D.occurrences(s.next_payment, s.interval_unit, s.interval_count, s.billing_day, from, end, 400);
     for (const date of dates) {
-      out.push({ date, subscription_id: s.id, name: s.name, price: s.price, currency: s.currency, amount_main: s.price_main, color: s.color, logo: s.logo });
+      out.push({ date, subscription_id: s.id, name: s.name, price: s.price, currency: s.currency, amount_main: s.price_main, color: s.color, logo: s.logo, service: s.service });
     }
   }
   return out.sort((a, b) => a.date.localeCompare(b.date) || a.name.localeCompare(b.name));
@@ -203,7 +203,7 @@ export function dashboard(db, user, today) {
 function pick(s) {
   return {
     id: s.id, name: s.name, price: s.price, currency: s.currency, price_main: s.price_main,
-    next_payment: s.next_payment, days_until: s.days_until, color: s.color, logo: s.logo,
+    next_payment: s.next_payment, days_until: s.days_until, color: s.color, logo: s.logo, service: s.service,
     trial_end: s.trial_end, trial_days: s.trial_days, cancel_at: s.cancel_at, last_price_change: s.last_price_change,
   };
 }
@@ -269,11 +269,11 @@ export function calendar(db, user, month, today) {
   const events = [];
   for (const p of db.prepare('SELECT * FROM payments WHERE user_id = ? AND paid_on BETWEEN ? AND ?').all(user.id, start, end)) {
     const s = names.get(p.subscription_id);
-    events.push({ date: p.paid_on, subscription_id: p.subscription_id, name: s?.name ?? 'Deleted', price: p.amount, currency: p.currency, amount_main: round2(toMain(p.amount, p.currency, rates)), color: s?.color ?? 'gray', logo: s?.logo, state: 'paid' });
+    events.push({ date: p.paid_on, subscription_id: p.subscription_id, name: s?.name ?? 'Deleted', price: p.amount, currency: p.currency, amount_main: round2(toMain(p.amount, p.currency, rates)), color: s?.color ?? 'gray', logo: s?.logo, service: s?.service, state: 'paid' });
   }
   for (const s of active.filter((x) => x.flags.includes('overdue'))) {
     if (s.next_payment >= start && s.next_payment <= end) {
-      events.push({ date: s.next_payment, subscription_id: s.id, name: s.name, price: s.price, currency: s.currency, amount_main: s.price_main, color: s.color, logo: s.logo, state: 'overdue' });
+      events.push({ date: s.next_payment, subscription_id: s.id, name: s.name, price: s.price, currency: s.currency, amount_main: s.price_main, color: s.color, logo: s.logo, service: s.service, state: 'overdue' });
     }
   }
   const from = today > start ? today : start;

@@ -2,6 +2,7 @@
 import { h, icon, avatar, money, fmtDate, relDays, cycleLabel, perUnit, subBadges, field, select, colorPicker,
   openDialog, confirmDialog, toast, showFormError, spinner, mount, enable } from './ui.js';
 import { api } from './api.js';
+import { servicePicker } from './service-picker.js';
 
 const today = () => window.tally.today;
 
@@ -20,13 +21,46 @@ export function openForm(ctx, sub = null) {
 
     const notifyBox = h('input', { type: 'checkbox', name: 'notify', checked: !!s.notify });
     const logoInput = h('input', { type: 'file', name: 'logo_file', accept: 'image/png,image/jpeg,image/webp,image/gif' });
+    const picker = servicePicker(s, {
+      // Fill in what we know about the service, but never over something the person set.
+      onPick: (service) => {
+        const category = service && L.categories.find((c) => c.name.toLowerCase() === service.category.toLowerCase());
+        suggest(form.elements.url, service?.url ?? '');
+        suggest(form.elements.category_id, String(category?.id ?? ''));
+        const color = service?.color ?? 'blue';
+        if (!sub && !touched.has('color')) form.querySelector(`[name=color][value=${color}]`).checked = true;
+        picker.setColor(form.elements.color.value);
+        syncLogo();
+      },
+    });
+    const touched = new Set();
+    const suggest = (input, value) => {
+      if (touched.has(input.name) || (sub && s[input.name])) return;
+      input.value = value;
+    };
+    // A trial or planned end is worth a reminder, so setting one turns it on (until the person decides otherwise).
+    const syncReminder = () => {
+      if (touched.has('notify') || s.notify) return;
+      notifyBox.checked = !!(form.elements.trial_end.value || form.elements.cancel_at.value);
+    };
+
+    let removeLogo = false;
+    const logoField = field('Logo', logoInput, 'PNG, JPEG, WebP or GIF, up to 1 MB. Without one, the service’s logo or the first letter is used.');
+    const removeBtn = h('button', { type: 'button', class: 'btn btn-ghost btn-small', onclick: () => {
+      removeLogo = !!s.logo;
+      picker.clear();
+      syncLogo();
+      logoInput.focus();
+    } }, 'Remove logo');
+    const syncLogo = () => { removeBtn.hidden = !picker.hasLogo(); };
+    logoField.append(removeBtn);
 
     const form = h('form', { class: 'dialog-body form', novalidate: true },
       h('header', { class: 'dialog-head' },
         h('h2', sub ? `Edit ${sub.name}` : 'Add subscription'),
         h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Close', onclick: () => close() }, icon('x'))),
       h('div', { class: 'grid-2' },
-        field('Name', h('input', { name: 'name', required: true, maxlength: 120, value: s.name || '', autofocus: true, autocomplete: 'off', placeholder: 'e.g. Streaming plan' })),
+        picker.el,
         h('div', { class: 'field price-field' },
           h('label', { for: 'f-price' }, 'Price'),
           h('div', { class: 'joined' },
@@ -58,11 +92,17 @@ export function openForm(ctx, sub = null) {
             h('span', { class: 'joined-text' }, 'days before'))),
         field('Notes', h('textarea', { name: 'notes', rows: 3, maxlength: 5000 }, s.notes || '')),
         h('div', { class: 'field' }, h('span', { class: 'label' }, 'Color'), colorPicker('color', s.color)),
-        field('Logo', logoInput, 'PNG, JPEG, WebP or GIF, up to 1 MB. Without one, the first letter is used.')),
+        logoField),
       h('div', { class: 'dialog-actions' },
         h('button', { type: 'button', class: 'btn btn-ghost', onclick: () => close() }, 'Cancel'),
         h('button', { type: 'submit', class: 'btn btn-primary' }, sub ? 'Save changes' : 'Add subscription')));
     sync();
+    syncLogo();
+    form.addEventListener('change', (e) => {
+      touched.add(e.target.name);
+      if (e.target.name === 'color') picker.setColor(e.target.value);
+    });
+    for (const name of ['trial_end', 'cancel_at']) form.elements[name].addEventListener('input', syncReminder);
 
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -70,14 +110,16 @@ export function openForm(ctx, sub = null) {
       const body = Object.fromEntries([...fd.entries()].filter(([k]) => k !== 'logo_file'));
       body.auto_renew = fd.has('auto_renew');
       body.notify = fd.has('notify');
+      body.service = picker.value();
       if (unitSel.value === 'once') body.interval_count = 1;
       const btn = form.querySelector('[type=submit]');
       btn.disabled = true;
       try {
         const res = sub ? await api.put(`/api/subscriptions/${sub.id}`, body) : await api.post('/api/subscriptions', body);
         const file = logoInput.files[0];
-        if (file) {
-          try { await api.upload(`/api/subscriptions/${res.subscription.id}/logo`, file); } catch (err) { toast(err.message, 'error'); }
+        const logoUrl = `/api/subscriptions/${res.subscription.id}/logo`;
+        if (file || removeLogo) {
+          try { await (file ? api.upload(logoUrl, file) : api.del(logoUrl)); } catch (err) { toast(err.message, 'error'); }
         }
         toast(sub ? 'Saved' : `Added ${res.subscription.name}`);
         close(res.subscription);
@@ -167,17 +209,23 @@ export function openDetail(ctx, id) {
 export function cancelDialog(s) {
   return openDialog((close) => {
     const dateInput = h('input', { type: 'date', name: 'date', value: s.next_payment && s.next_payment > today() && s.auto_renew ? s.next_payment : today() });
+    const remindBox = h('input', { type: 'checkbox', name: 'notify', checked: true });
+    const remind = h('label', { class: 'check' }, remindBox, h('span', h('strong', 'Remind me before it ends'), h('small', 'Sent through the channels in Settings → Reminders.')));
+    const sync = () => { remind.hidden = !(dateInput.value > today()); };
+    dateInput.addEventListener('input', sync);
+    sync();
     const form = h('form', { class: 'dialog-body dialog-small' },
       h('h2', `Cancel ${s.name}`),
       h('p', { class: 'muted' }, 'Pick the day it stops. A future date keeps it running until then, which is handy when you’ve already paid for the period.'),
       field('Stops on', dateInput),
+      remind,
       h('div', { class: 'dialog-actions' },
         h('button', { type: 'button', class: 'btn btn-ghost', onclick: () => close(false) }, 'Keep it'),
         h('button', { type: 'submit', class: 'btn btn-danger' }, 'Cancel subscription')));
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
       try {
-        await api.post(`/api/subscriptions/${s.id}/cancel`, { date: dateInput.value });
+        await api.post(`/api/subscriptions/${s.id}/cancel`, { date: dateInput.value, ...(remind.hidden ? {} : { notify: remindBox.checked }) });
         toast(dateInput.value > today() ? `Ends ${fmtDate(dateInput.value)}` : 'Cancelled');
         close(true);
       } catch (err) { showFormError(form, err); }

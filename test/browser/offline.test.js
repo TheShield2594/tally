@@ -271,6 +271,11 @@ test('another tab notices a deletion even when storage is full', async () => {
   release();
   assert.equal(await answer, 1);
   assert.deepEqual(await savedUrls(other), []);
+  // Another failure couldn't be noticed, so nothing is saved until the app is opened again.
+  await other.evaluate(async () => (await import('/js/api.js')).api.get('/api/subscriptions'));
+  assert.deepEqual(await savedUrls(other), []);
+  await other.reload();
+  await allSaved(other);
   await page.context().close();
 });
 

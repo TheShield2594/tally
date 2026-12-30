@@ -52,7 +52,8 @@ export function save(url, ...rest) {
 }
 
 async function put(url, user, data, started, asked) {
-  if (!user || stopped || epoch() !== started) return;
+  // Without an epoch, the next deletion might go unnoticed.
+  if (!user || !started || stopped || epoch() !== started) return;
   try {
     const owner = read('tally-data-user');
     if (owner && owner !== user) {

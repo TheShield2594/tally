@@ -164,6 +164,19 @@ const MIGRATIONS = [
   ALTER TABLE users ADD COLUMN budget_alert INTEGER NOT NULL DEFAULT 0;
   ALTER TABLE users ADD COLUMN budget_alerted INTEGER NOT NULL DEFAULT 0;
   `,
+  // split: "equal", "amounts" or null for one person. A null member is the account holder.
+  `
+  ALTER TABLE subscriptions ADD COLUMN split TEXT;
+  CREATE TABLE subscription_shares (
+    id INTEGER PRIMARY KEY,
+    subscription_id INTEGER NOT NULL REFERENCES subscriptions(id) ON DELETE CASCADE,
+    member_id INTEGER REFERENCES members(id) ON DELETE SET NULL,
+    weight REAL NOT NULL
+  );
+  CREATE INDEX shares_sub ON subscription_shares(subscription_id);
+  CREATE INDEX shares_member ON subscription_shares(member_id);
+  ALTER TABLE users ADD COLUMN show_my_share INTEGER NOT NULL DEFAULT 0;
+  `,
 ];
 
 export function openDatabase(file) {

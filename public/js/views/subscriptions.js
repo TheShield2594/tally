@@ -15,7 +15,7 @@ export async function subscriptions(ctx) {
     let rows = all.filter((s) =>
       (state.status === 'all' || s.status === state.status)
       && (!state.category || String(s.category_id ?? 'none') === state.category)
-      && (!q || [s.name, s.notes, s.category_name, s.payment_method_name, s.member_name].some((t) => t && t.toLowerCase().includes(q))));
+      && (!q || [s.name, s.notes, s.category_name, s.payment_method_name, s.member_name, ...s.shares.map((x) => x.name)].some((t) => t && t.toLowerCase().includes(q))));
     const sorters = {
       next: (a, b) => (a.next_payment || '9999').localeCompare(b.next_payment || '9999'),
       name: (a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }),

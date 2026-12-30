@@ -2,12 +2,13 @@
 // rebuilt from scratch on start and on a timer so visitors can't break it.
 import * as D from './dates.js';
 import { transaction } from './db.js';
+import { saveShares } from './shares.js';
 
 export const DEMO_USERNAME = 'demo';
 
 // [name, price, currency, unit, count, days until next payment, category, color, extras]
 const SUBSCRIPTIONS = [
-  ['Streaming plan', 15.49, 'USD', 'month', 1, 3, 'Entertainment', 'blue', { notify: 1, payment: 'Credit card' }],
+  ['Streaming plan', 15.49, 'USD', 'month', 1, 3, 'Entertainment', 'blue', { notify: 1, payment: 'Credit card', splitWith: 'Sam' }],
   ['Music', 10.99, 'USD', 'month', 1, 9, 'Music', 'rose', { payment: 'PayPal', member: 'Sam' }],
   ['Cloud storage', 11.99, 'USD', 'month', 1, 12, 'Cloud & storage', 'lavender', { payment: 'Credit card', priceUpDaysAgo: 6, oldPrice: 9.99 }],
   ['Newspaper', 8, 'EUR', 'month', 1, 19, 'News & reading', 'peach', { payment: 'Bank transfer', trialInDays: 5, trialPrice: 0, historyMonths: 0 }],
@@ -57,6 +58,10 @@ export function seedDemo(db, { today, createUser }) {
         set(subId, 'status', 'paused');
         set(subId, 'paused_at', D.addDays(today, -x.pausedDaysAgo));
         set(subId, 'resume_at', D.addDays(today, x.resumeInDays));
+      }
+      if (x.splitWith) {
+        set(subId, 'split', 'equal');
+        saveShares(db, subId, [{ member_id: null, weight: 1 }, { member_id: id('members', x.splitWith), weight: 1 }]);
       }
       if (x.trialPrice != null) set(subId, 'trial_price', x.trialPrice);
 

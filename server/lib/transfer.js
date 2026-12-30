@@ -4,6 +4,7 @@ import { transaction, plain } from './db.js';
 import { bad } from './http.js';
 import * as D from './dates.js';
 import { COLORS, reminderDays, cancelUrl, storedCancelUrl } from './domain.js';
+import { divide, loadShares, saveShares } from './shares.js';
 import { getService, matchService } from '../../public/js/services.js';
 
 const SUB_FIELDS = ['name', 'price', 'currency', 'interval_unit', 'interval_count', 'next_payment', 'billing_day', 'start_date', 'auto_renew',
@@ -15,6 +16,7 @@ export function exportJson(db, user) {
   const pms = all('SELECT id, name FROM payment_methods WHERE user_id = ? ORDER BY sort');
   const mems = all('SELECT id, name FROM members WHERE user_id = ? ORDER BY sort');
   const nameOf = (list, id) => list.find((x) => x.id === id)?.name ?? null;
+  const shares = loadShares(db, user.id);
   const subs = all('SELECT * FROM subscriptions WHERE user_id = ? ORDER BY id').map((s) => {
     const out = Object.fromEntries(SUB_FIELDS.map((f) => [f, s[f]]));
     out.reminder_days = reminderDays(s);
@@ -22,6 +24,12 @@ export function exportJson(db, user) {
     out.category = nameOf(cats, s.category_id);
     out.payment_method = nameOf(pms, s.payment_method_id);
     out.member = nameOf(mems, s.member_id);
+    const people = shares.get(s.id) ?? [];
+    if (people.length > 1) {
+      const amounts = divide(s.price, people.map((p) => p.weight), s.currency);
+      out.split = s.split;
+      out.shares = people.map((p, i) => ({ member: p.name, amount: amounts[i] }));
+    }
     out.payments = db.prepare('SELECT paid_on, amount, currency FROM payments WHERE subscription_id = ? ORDER BY paid_on').all(s.id).map(plain);
     out.price_changes = db.prepare('SELECT old_price, new_price, changed_on FROM price_changes WHERE subscription_id = ? ORDER BY changed_on').all(s.id).map(plain);
     return out;
@@ -144,6 +152,14 @@ export function importJson(db, user, data, { ensureCurrency }) {
         payment_method_id: find.paymentMethod(raw.payment_method),
         member_id: find.member(raw.member),
       });
+      if (Array.isArray(raw.shares)) {
+        const equal = raw.split === 'equal';
+        const people = raw.shares.filter(Boolean).map((x) => ({ member_id: find.member(x.member), weight: equal ? 1 : Math.max(0, cleanNum(x.amount)) }));
+        if (new Set(people.map((p) => p.member_id)).size > 1) {
+          saveShares(db, id, people);
+          db.prepare('UPDATE subscriptions SET split = ? WHERE id = ?').run(equal ? 'equal' : 'amounts', id);
+        }
+      }
       for (const p of raw.payments || []) {
         if (cleanDate(p.paid_on)) db.prepare('INSERT INTO payments (subscription_id, user_id, paid_on, amount, currency) VALUES (?, ?, ?, ?, ?)').run(id, user.id, p.paid_on, cleanNum(p.amount), cleanCode(p.currency, currency));
       }

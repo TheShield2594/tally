@@ -8,6 +8,7 @@ import * as auth from './lib/auth.js';
 import * as D from './lib/dates.js';
 import { getService } from '../public/js/services.js';
 import * as domain from './lib/domain.js';
+import { saveShares } from './lib/shares.js';
 import * as v from './lib/validate.js';
 import { CHANNEL_TYPES, redactConfig, deliver, userChannels } from './lib/notify.js';
 import { exportJson, exportCsv, importJson, importWallos, importCsv } from './lib/transfer.js';
@@ -288,6 +289,25 @@ export function createApp({
     else days = existing ? domain.reminderDays(existing) : v.reminderDays(user.default_reminder_days);
     return { notify_days: days[0], reminder_days: days.join(',') };
   };
+  /** Who shares the cost: undefined to leave it as it is, [] for one person. */
+  const readShares = (body, user, price) => {
+    if (body.shares === undefined && body.split === undefined) return undefined;
+    const list = body.split === null || body.split === '' ? [] : body.shares ?? [];
+    const fail = (msg) => { throw bad(msg, { field: 'split' }); };
+    if (!Array.isArray(list) || list.some((x) => !x || typeof x !== 'object')) fail('Shares must be a list of people');
+    if (!list.length && !body.split) return { split: null, shares: [] };
+    const split = body.split ?? (list.every((x) => x.amount != null) ? 'amounts' : 'equal');
+    if (!['equal', 'amounts'].includes(split)) fail('Split must be equal or amounts');
+    const shares = list.map((x) => ({
+      member_id: owned('members', x.member_id, user.id),
+      weight: split === 'equal' ? 1 : v.num(x.amount, 'Share', { required: true, min: 0, max: 1e9 }),
+    }));
+    if (shares.length < 2) fail('Choose at least two people to split it between');
+    if (new Set(shares.map((x) => x.member_id)).size < shares.length) fail('Each person can only have one share');
+    const sum = shares.reduce((a, x) => a + x.weight, 0);
+    if (split === 'amounts' && Math.abs(sum - price) > 0.0005) fail(`The shares add up to ${domain.round2(sum)}, but the price is ${price}`);
+    return { split, shares };
+  };
   const readSubFields = (body, user, existing) => {
     const userId = user.id;
     const s = {
@@ -340,9 +360,15 @@ export function createApp({
       s.status = 'cancelled';
       s.cancelled_at = v.date(body.cancelled_at, 'Cancelled on') || today();
     }
+    const sharing = readShares(body, user, s.price);
+    s.split = sharing?.split ?? null;
     const cols = Object.keys(s);
-    const { lastInsertRowid } = db.prepare(`INSERT INTO subscriptions (user_id, ${cols.join(', ')}) VALUES (?, ${cols.map(() => '?').join(', ')})`)
-      .run(user.id, ...cols.map((c) => s[c]));
+    const { lastInsertRowid } = transaction(db, () => {
+      const added = db.prepare(`INSERT INTO subscriptions (user_id, ${cols.join(', ')}) VALUES (?, ${cols.map(() => '?').join(', ')})`)
+        .run(user.id, ...cols.map((c) => s[c]));
+      if (sharing) saveShares(db, Number(added.lastInsertRowid), sharing.shares);
+      return added;
+    });
     domain.rollForward(db, user.id, today());
     return { subscription: subOut(Number(lastInsertRowid), user) };
   });
@@ -362,7 +388,10 @@ export function createApp({
   r.put('/api/subscriptions/:id', ({ user, params, body }) => {
     const existing = getSub(params.id, user.id);
     const s = readSub(body, user, existing);
+    const sharing = readShares(body, user, s.price);
+    if (sharing) s.split = sharing.split;
     transaction(db, () => {
+      if (sharing) saveShares(db, existing.id, sharing.shares);
       // Until the trial ends nobody has paid the later price, so correcting it isn't a price change.
       if (s.price !== existing.price && !domain.onTrialPrice(s, today())) {
         db.prepare('INSERT INTO price_changes (subscription_id, old_price, new_price, changed_on) VALUES (?, ?, ?, ?)').run(existing.id, existing.price, s.price, today());
@@ -495,7 +524,7 @@ export function createApp({
   // ---------- lists: categories, payment methods, members ----------
   const listRoutes = (base, table, { withColor = false } = {}) => {
     r.get(base, ({ user }) => ({
-      items: db.prepare(`SELECT t.*, (SELECT COUNT(*) FROM subscriptions s WHERE s.${table === 'members' ? 'member_id' : table === 'categories' ? 'category_id' : 'payment_method_id'} = t.id) AS used
+      items: db.prepare(`SELECT t.*, (SELECT COUNT(*) FROM subscriptions s WHERE ${table === 'members' ? 's.member_id = t.id OR s.id IN (SELECT subscription_id FROM subscription_shares WHERE member_id = t.id)' : table === 'categories' ? 's.category_id = t.id' : 's.payment_method_id = t.id'}) AS used
         FROM ${table} t WHERE t.user_id = ? ORDER BY t.sort, t.name COLLATE NOCASE`).all(user.id).map(plain),
     }));
     r.post(base, ({ user, body }) => {
@@ -581,6 +610,7 @@ export function createApp({
     const defaultNotify = body.default_notify === undefined ? user.default_notify : v.bool(body.default_notify) ? 1 : 0;
     const defaultDays = body.default_reminder_days === undefined ? user.default_reminder_days : v.reminderDays(body.default_reminder_days, 'Reminder days').join(',');
     const budgetAlert = body.budget_alert === undefined ? user.budget_alert : v.bool(body.budget_alert) ? 1 : 0;
+    const myShare = body.show_my_share === undefined ? user.show_my_share : v.bool(body.show_my_share) ? 1 : 0;
     // A different budget, or turning the alert back on, is a fresh start.
     const alerted = budgetAlert && user.budget_alert && (budget || null) === user.budget ? user.budget_alerted : 0;
     transaction(db, () => {
@@ -592,7 +622,7 @@ export function createApp({
         db.prepare('UPDATE currencies SET rate = 1 WHERE user_id = ? AND code = ?').run(user.id, main);
       }
       db.prepare(`UPDATE users SET theme = ?, budget = ?, main_currency = ?, remind_hour = ?, default_notify = ?, default_reminder_days = ?,
-        budget_alert = ?, budget_alerted = ? WHERE id = ?`).run(theme, budget || null, main, remindHour, defaultNotify, defaultDays, budgetAlert, alerted, user.id);
+        budget_alert = ?, budget_alerted = ?, show_my_share = ? WHERE id = ?`).run(theme, budget || null, main, remindHour, defaultNotify, defaultDays, budgetAlert, alerted, myShare, user.id);
     });
     return { user: userOut(plain(db.prepare('SELECT * FROM users WHERE id = ?').get(user.id))) };
   });

@@ -1,6 +1,7 @@
 // Billing rules: costs, renewals, savings and the numbers behind each view.
 import * as D from './dates.js';
 import { transaction, plain } from './db.js';
+import { divide, loadShares } from './shares.js';
 import { getService } from '../../public/js/services.js';
 
 export const COLORS = ['blue', 'lavender', 'mint', 'gray', 'peach', 'rose'];
@@ -123,7 +124,7 @@ function lastPriceChange(db, subId) {
 }
 
 /** Add the computed fields the interface shows next to each subscription. */
-export function decorate(db, sub, rates, today) {
+export function decorate(db, sub, rates, today, shares = []) {
   const s = plain(sub);
   const recurring = s.interval_unit !== 'once';
   const active = s.status === 'active';
@@ -139,11 +140,27 @@ export function decorate(db, sub, rates, today) {
   s.price_main = round2(toMain(s.price, s.currency, rates));
   s.due_price = s.next_payment ? priceOn(s, s.next_payment) : s.current_price;
   s.due_main = round2(toMain(s.due_price, s.currency, rates));
-  const full = s.trial_price != null && s.trial_end > today ? firstFullPayment(s) : null;
-  s.full_price_from = full;
+  s.full_price_from = s.trial_price != null && s.trial_end > today ? firstFullPayment(s) : null;
   Object.defineProperty(s, 'rate', { value: toMain(1, s.currency, rates), enumerable: false });
   s.days_until = s.next_payment ? D.diffDays(today, s.next_payment) : null;
   s.paid = !recurring && isPaidOnce(db, s);
+
+  // Who carries the cost, as fractions of it: everyone in a split, else whoever pays.
+  const weight = shares.reduce((a, x) => a + x.weight, 0);
+  const people = shares.length
+    ? shares.map((x) => ({ member_id: x.member_id, name: x.name, part: weight > 0 ? x.weight / weight : 1 / shares.length }))
+    : [{ member_id: s.member_id, name: s.member_name ?? null, part: 1 }];
+  Object.defineProperty(s, 'people', { value: people, enumerable: false });
+  const parts = people.map((p) => p.part);
+  const now = divide(s.current_price, parts, s.currency);
+  const full = divide(s.price, parts, s.currency);
+  const split = people.length > 1;
+  s.split = split ? s.split : null;
+  s.shares = split ? people.map((p, i) => ({ member_id: p.member_id, name: p.name, amount: full[i], current: now[i] })) : [];
+  const mine = people.findIndex((p) => p.member_id == null);
+  s.my_share = mine >= 0 ? now[mine] : 0;
+  s.my_monthly = round2(mine >= 0 ? monthly * parts[mine] : 0);
+  Object.defineProperty(s, 'my_exact', { value: mine >= 0 ? monthly * parts[mine] : 0, enumerable: false });
 
   const change = lastPriceChange(db, s.id);
   s.last_price_change = change ? plain(change) : null;
@@ -172,7 +189,8 @@ export function listSubscriptions(db, userId, today) {
     LEFT JOIN members m ON m.id = s.member_id
     WHERE s.user_id = ?
     ORDER BY CASE s.status WHEN 'active' THEN 0 WHEN 'paused' THEN 1 ELSE 2 END, s.next_payment IS NULL, s.next_payment, s.name COLLATE NOCASE`).all(userId);
-  return rows.map((r) => decorate(db, r, rates, today));
+  const shares = loadShares(db, userId);
+  return rows.map((r) => decorate(db, r, rates, today, shares.get(r.id)));
 }
 
 /** What active subscriptions cost a month, unrounded. */
@@ -244,6 +262,7 @@ export function dashboard(db, user, today) {
     counts: { active: active.length, paused: subs.filter((s) => s.status === 'paused').length, cancelled: subs.filter((s) => s.status === 'cancelled').length },
     monthly_total: round2(total),
     yearly_total: round2(total * 12),
+    my_monthly_total: round2(active.reduce((a, s) => a + s.my_exact, 0)),
     month: { paid: round2(paidThisMonth), remaining: round2(stillToPay), total: round2(paidThisMonth + stillToPay) },
     budget: user.budget ? { amount: user.budget, left: round2(user.budget - total), used: total / user.budget } : null,
     upcoming: schedule(subs.filter((s) => !s.flags.includes('overdue')), today, D.addDays(today, 30)).slice(0, 12),
@@ -270,6 +289,7 @@ export function stats(db, user, today) {
   const rates = rateMap(db, user.id);
   const active = subs.filter((s) => s.status === 'active');
 
+  const sorted = (map) => [...map.values()].map((e) => ({ ...e, monthly: round2(e.monthly) })).sort((a, b) => b.monthly - a.monthly);
   const group = (key, label, colorKey) => {
     const map = new Map();
     for (const s of active) {
@@ -279,8 +299,18 @@ export function stats(db, user, today) {
       entry.count++;
       map.set(k, entry);
     }
-    return [...map.values()].map((e) => ({ ...e, monthly: round2(e.monthly) })).sort((a, b) => b.monthly - a.monthly);
+    return sorted(map);
   };
+
+  const byMember = new Map();
+  for (const s of active) {
+    for (const p of s.people) {
+      const entry = byMember.get(p.member_id ?? 0) || { id: p.member_id ?? null, name: p.name, color: null, monthly: 0, count: 0 };
+      entry.monthly += exact(s) * p.part;
+      entry.count++;
+      byMember.set(p.member_id ?? 0, entry);
+    }
+  }
 
   // Twelve months back from actual payments, twelve forward from the schedule.
   const months = [];
@@ -304,7 +334,7 @@ export function stats(db, user, today) {
     currency: user.main_currency,
     monthly_total: round2(monthlyTotal(subs)),
     by_category: group('category_id', 'category_name', 'category_color'),
-    by_member: group('member_id', 'member_name'),
+    by_member: sorted(byMember),
     by_payment_method: group('payment_method_id', 'payment_method_name'),
     months,
     top,

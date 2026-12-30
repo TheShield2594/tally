@@ -6,6 +6,39 @@ import { servicePicker } from './service-picker.js';
 
 const today = () => window.tally.today;
 
+/** Who shares the cost. Returns the fields and what to send. */
+function splitFields(s, members, price) {
+  const people = [{ id: '', name: 'Me' }, ...members];
+  const shareOf = (p) => s.shares?.find((x) => String(x.member_id ?? '') === String(p.id));
+  const mode = select('split', [['', 'No, one person pays it all'], ['equal', 'Equally'], ['amounts', 'By set amounts']], s.split ?? '');
+  const rows = people.map((p) => ({
+    ...p,
+    box: h('input', { type: 'checkbox', checked: s.split ? !!shareOf(p) : p.id === '' }),
+    amount: h('input', { type: 'number', step: '0.01', min: 0, inputmode: 'decimal', value: s.split === 'amounts' ? shareOf(p)?.amount ?? '' : '', 'aria-label': `${p.name}: share` }),
+  }));
+  const status = h('p', { class: 'muted small', role: 'status' });
+  const list = h('fieldset', { class: 'field shares' }, h('legend', 'Shared between'),
+    rows.map((r) => h('div', { class: 'share-row' }, h('label', { class: 'check compact' }, r.box, h('span', r.name)), r.amount)), status);
+  const chosen = () => rows.filter((r) => r.box.checked);
+  const sync = () => {
+    list.hidden = !mode.value;
+    for (const r of rows) {
+      r.amount.hidden = mode.value !== 'amounts';
+      r.amount.disabled = !r.box.checked;
+    }
+    const left = Math.round((Number(price.value) - chosen().reduce((a, r) => a + Number(r.amount.value), 0)) * 100) / 100;
+    status.textContent = mode.value === 'amounts' ? (left === 0 ? 'Adds up to the price.' : left > 0 ? `${left.toFixed(2)} left to share out.` : `${(-left).toFixed(2)} more than the price.`) : '';
+  };
+  list.addEventListener('input', sync);
+  mode.addEventListener('change', sync);
+  price.addEventListener('input', sync);
+  sync();
+  return {
+    el: h('div', { class: 'form' }, field('Split the cost', mode), list),
+    value: () => ({ split: mode.value || null, shares: mode.value ? chosen().map((r) => ({ member_id: r.id || null, ...(mode.value === 'amounts' ? { amount: r.amount.value || 0 } : {}) })) : [] }),
+  };
+}
+
 export function openForm(ctx, sub = null) {
   const L = ctx.lists;
   const s = sub || { currency: ctx.user.main_currency, interval_unit: 'month', interval_count: 1, next_payment: today(), auto_renew: 1, notify: ctx.user.default_notify, reminder_days: ctx.user.default_reminder_days, color: 'blue' };
@@ -58,6 +91,9 @@ export function openForm(ctx, sub = null) {
       if (!s.trial_end && !touched.has('trial_price')) trialInput.value = trialInput.disabled ? '' : 0;
     };
 
+    const priceInput = h('input', { id: 'f-price', name: 'price', type: 'number', step: '0.01', min: 0, required: true, value: s.price ?? '', inputmode: 'decimal', placeholder: '0.00' });
+    const split = L.members.length ? splitFields(s, L.members, priceInput) : null;
+
     let removeLogo = false;
     const logoField = field('Logo', logoInput, 'PNG, JPEG, WebP or GIF, up to 1 MB. Without one, the service’s logo or the first letter is used.');
     const removeBtn = h('button', { type: 'button', class: 'btn btn-ghost btn-small', onclick: () => {
@@ -79,7 +115,7 @@ export function openForm(ctx, sub = null) {
         h('div', { class: 'field price-field' },
           h('label', { for: 'f-price' }, 'Price'),
           h('div', { class: 'joined' },
-            h('input', { id: 'f-price', name: 'price', type: 'number', step: '0.01', min: 0, required: true, value: s.price ?? '', inputmode: 'decimal', placeholder: '0.00' }),
+            priceInput,
             select('currency', currencyOptions, s.currency, { 'aria-label': 'Currency' })))),
       h('div', { class: 'grid-2' },
         h('div', { class: 'field' }, h('label', { for: 'f-cycle' }, 'Billed every'),
@@ -92,6 +128,7 @@ export function openForm(ctx, sub = null) {
         field('Category', select('category_id', [['', 'None'], ...L.categories.map((c) => [c.id, c.name])], s.category_id)),
         field('Paid with', select('payment_method_id', [['', 'None'], ...L.paymentMethods.map((c) => [c.id, c.name])], s.payment_method_id)),
         field('Paid by', select('member_id', [['', 'Me'], ...L.members.map((c) => [c.id, c.name])], s.member_id))),
+      split?.el,
       h('details', { class: 'more', open: !!(sub && (sub.url || sub.cancel_url || sub.notes || sub.trial_end || sub.notify || sub.cancel_at)) },
         h('summary', 'More options'),
         h('div', { class: 'grid-2' },
@@ -132,6 +169,7 @@ export function openForm(ctx, sub = null) {
       body.auto_renew = fd.has('auto_renew');
       body.notify = fd.has('notify');
       body.service = picker.value();
+      if (split) Object.assign(body, split.value());
       if (unitSel.value === 'once') body.interval_count = 1;
       const btn = form.querySelector('[type=submit]');
       btn.disabled = true;
@@ -214,6 +252,7 @@ export function openDetail(ctx, id) {
           row('Billing', `${cycleLabel(s.interval_unit, s.interval_count)} · ${s.auto_renew ? 'renews automatically' : 'paid by hand'}`),
           s.interval_unit !== 'once' ? row('Per month / year', `${money(s.monthly_cost, cur)} / ${money(s.yearly_cost, cur)}`) : null,
           row('Category', s.category_name), row('Paid with', s.payment_method_name), row('Paid by', s.member_name),
+          s.shares.length ? row(s.split === 'equal' ? 'Split equally' : 'Split', s.shares.map((x) => h('div', `${x.name ?? 'Me'}: ${money(x.current, s.currency)}`))) : null,
           row(s.trial_price > 0 ? 'Trial ends' : 'Free trial ends', s.trial_end && fmtDate(s.trial_end)),
           row('Paused on', s.paused_at && fmtDate(s.paused_at)),
           row('Resumes on', s.status === 'paused' ? (s.resume_at ? fmtDate(s.resume_at) : 'When you say so') : null),
@@ -307,6 +346,7 @@ export function subRow(ctx, s, { onOpen } = {}) {
       h('span', { class: 'row-meta' }, meta)),
     h('span', { class: 'row-amount' },
       h('strong', money(s.current_price, s.currency)),
+      ctx.user.show_my_share && s.my_share !== s.current_price ? h('small', { class: 'my-share' }, `my share ${money(s.my_share, s.currency)}`) : null,
       s.interval_unit === 'once' ? h('small', 'one-time')
         : s.currency !== cur || s.interval_unit !== 'month' || s.interval_count !== 1 ? h('small', `${money(s.monthly_cost, cur)}/mo`) : null)));
 }

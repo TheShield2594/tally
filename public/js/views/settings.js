@@ -38,6 +38,8 @@ async function general(ctx) {
     h('div', { class: 'grid-2' },
       field('Main currency', select('main_currency', items.map((c) => [c.code, c.code]), u.main_currency), 'Totals are shown in this currency. Add more under Currencies.'),
       field('Monthly budget', h('input', { name: 'budget', type: 'number', min: 0, step: '0.01', value: u.budget ?? '', placeholder: 'No budget', inputmode: 'decimal' }), 'Optional. Shown as a gauge on the overview.')),
+    ctx.lists.members.length ? h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'show_my_share', checked: u.show_my_share }),
+      h('span', h('strong', 'Show my share'), h('small', 'Next to the full price of anything you split with, or that’s paid by, someone else.'))) : null,
     h('fieldset', { class: 'field' }, h('legend', 'Appearance'),
       h('div', { class: 'seg' }, [['system', 'Match system'], ['dark', 'Dark'], ['light', 'Light']].map(([v, l]) =>
         h('label', { class: 'seg-btn seg-radio' }, h('input', { type: 'radio', name: 'theme', value: v, checked: u.theme === v }), l)))),
@@ -46,6 +48,7 @@ async function general(ctx) {
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     const fd = Object.fromEntries(new FormData(form));
+    if (form.elements.show_my_share) fd.show_my_share = form.elements.show_my_share.checked;
     try {
       const { user } = await api.put('/api/settings', fd);
       ctx.setUser(user);
@@ -63,7 +66,7 @@ async function lists(ctx) {
   return h('div', { class: 'stack' },
     await listEditor(ctx, '/api/categories', 'Categories', 'Group subscriptions and see spending by category.', true),
     await listEditor(ctx, '/api/payment-methods', 'Payment methods', 'Cards and accounts you pay with.'),
-    await listEditor(ctx, '/api/members', 'Household', 'People who pay for subscriptions. Leave empty if it’s only you.'));
+    await listEditor(ctx, '/api/members', 'Household', 'People who pay for subscriptions or share their cost. Leave empty if it’s only you.'));
 }
 
 async function listEditor(ctx, url, title, desc, withColor = false) {
@@ -86,7 +89,7 @@ async function listEditor(ctx, url, title, desc, withColor = false) {
           if (res) { await api.put(`${url}/${it.id}`, res); await ctx.reloadLists(); draw(); }
         } }, icon('edit', 16)),
         h('button', { class: 'icon-btn', 'aria-label': `Remove ${it.name}`, onclick: async () => {
-          if (await confirmDialog({ title: `Remove ${it.name}?`, text: it.used ? 'Subscriptions using it keep working; they just lose this label.' : null, confirm: 'Remove', danger: true })) {
+          if (await confirmDialog({ title: `Remove ${it.name}?`, text: !it.used ? null : url === '/api/members' ? 'What they pay for, and their share of anything that’s split, becomes yours.' : 'Subscriptions using it keep working; they just lose this label.', confirm: 'Remove', danger: true })) {
             await api.del(`${url}/${it.id}`); await ctx.reloadLists(); draw();
           }
         } }, icon('trash', 16))))) : h('p', { class: 'muted small' }, 'None yet.'),

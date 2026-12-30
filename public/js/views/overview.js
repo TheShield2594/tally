@@ -16,7 +16,7 @@ export async function overview(ctx) {
   }
 
   const cells = [
-    stripCell('Per month', moneyShort(d.monthly_total, cur), `${d.counts.active} active${d.counts.paused ? `, ${d.counts.paused} paused` : ''}`, 'blue'),
+    stripCell('Per month', moneyShort(d.monthly_total, cur), `${d.counts.active} active${d.counts.paused ? `, ${d.counts.paused} paused` : ''}${ctx.user.show_my_share && d.my_monthly_total !== d.monthly_total ? ` · my share ${money(d.my_monthly_total, cur)}` : ''}`, 'blue'),
     stripCell('Per year', moneyShort(d.yearly_total, cur), 'at today’s prices', 'lavender'),
     stripCell('Left this month', moneyShort(d.month.remaining, cur), `${moneyShort(d.month.paid, cur)} paid so far`, 'mint'),
     d.budget

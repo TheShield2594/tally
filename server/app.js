@@ -826,6 +826,8 @@ export function createApp({
     if (req.method !== 'GET' && !bearer && req.headers['x-tally'] !== '1') {
       return send(res, 403, { error: 'Missing request header' });
     }
+    // Whose data this is, so the browser never shows what it saved for one person to another.
+    if (user && !bearer) res.setHeader('X-Tally-User', String(user.id));
     if (!route.opts.public && !user) return send(res, 401, { error: 'Please sign in' });
     if (readOnly && !route.opts.readKey) return send(res, 403, { error: 'This key is read-only and can’t be used here' });
     if (route.opts.demoBlocked && isDemoUser(user)) return send(res, 403, { error: 'That’s turned off in the demo.' });

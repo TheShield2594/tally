@@ -170,7 +170,7 @@ export function avatar(sub, size = 'md') {
   const letter = (sub.name || '?').trim().charAt(0).toUpperCase();
   const src = sub.logo ? `/logos/${sub.logo}` : getService(sub.service)?.logo ? `/services/${sub.service}.svg` : null;
   return h('span', { class: ['avatar', `avatar-${size}`, `tint-${sub.color || 'blue'}`], 'aria-hidden': 'true' },
-    src ? h('img', { src, alt: '', loading: 'lazy' }) : letter);
+    src ? h('img', { src, alt: '', loading: 'lazy', onerror: (e) => e.currentTarget.replaceWith(letter) }) : letter);
 }
 
 export function badge(text, kind = 'neutral', iconName) {

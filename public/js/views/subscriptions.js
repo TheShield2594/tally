@@ -56,5 +56,5 @@ export async function subscriptions(ctx) {
 }
 
 function addBtn(ctx) {
-  return h('button', { class: 'btn btn-primary', onclick: async () => { if (await openForm(ctx)) ctx.refresh(); } }, icon('plus', 18), 'Add subscription');
+  return h('button', { class: 'btn btn-primary', disabled: ctx.offline, onclick: async () => { if (await openForm(ctx)) ctx.refresh(); } }, icon('plus', 18), 'Add subscription');
 }

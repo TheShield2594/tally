@@ -1,7 +1,7 @@
 // The add/edit form and the details panel, shared by every view.
 import { h, icon, avatar, money, fmtDate, relDays, cycleLabel, perUnit, subBadges, field, select, colorPicker,
   openDialog, confirmDialog, toast, showFormError, spinner, mount, enable } from './ui.js';
-import { api } from './api.js';
+import { api, connection } from './api.js';
 import { servicePicker } from './service-picker.js';
 
 const today = () => window.tally.today;
@@ -27,7 +27,7 @@ function splitFields(s, members, price) {
       r.amount.disabled = !r.box.checked;
     }
     const left = Math.round((Number(price.value) - chosen().reduce((a, r) => a + Number(r.amount.value), 0)) * 100) / 100;
-    status.textContent = mode.value === 'amounts' ? (left === 0 ? 'Adds up to the price.' : left > 0 ? `${left.toFixed(2)} left to share out.` : `${(-left).toFixed(2)} more than the price.`) : '';
+    status.textContent = mode.value === 'amounts' && Number(price.value) ? (left === 0 ? 'Adds up to the price.' : left > 0 ? `${left.toFixed(2)} left to share out.` : `${(-left).toFixed(2)} more than the price.`) : '';
   };
   list.addEventListener('input', sync);
   mode.addEventListener('change', sync);
@@ -40,6 +40,10 @@ function splitFields(s, members, price) {
 }
 
 export function openForm(ctx, sub = null) {
+  if (connection.offline) {
+    toast('Adding and editing need a connection', 'error');
+    return Promise.resolve(null);
+  }
   const L = ctx.lists;
   const s = sub || { currency: ctx.user.main_currency, interval_unit: 'month', interval_count: 1, next_payment: today(), auto_renew: 1, notify: ctx.user.default_notify, reminder_days: ctx.user.default_reminder_days, color: 'blue' };
   const currencyOptions = L.currencies.map((c) => [c.code, c.code]);
@@ -201,7 +205,7 @@ export function openDetail(ctx, id) {
       const cur = ctx.user.main_currency;
       // Each action disables its button until it finishes, so a double click can't run it twice,
       // and shows any error instead of failing silently.
-      const act = (label, fn, cls = 'btn-ghost', ic) => h('button', { type: 'button', class: ['btn', cls], onclick: async (e) => {
+      const act = (label, fn, cls = 'btn-ghost', ic) => h('button', { type: 'button', class: ['btn', cls], disabled: connection.offline, onclick: async (e) => {
         const btn = e.currentTarget;
         if (btn.disabled) return;
         btn.disabled = true;
@@ -264,11 +268,11 @@ export function openDetail(ctx, id) {
           row('To cancel', s.cancel_url && cancelLink(s)),
           row('Paid so far', s.total_paid ? money(s.total_paid, s.currency) : null)),
         s.notes ? h('section', { class: 'sheet-section' }, h('h3', 'Notes'), h('p', { class: 'notes' }, s.notes)) : null,
-        s.price_history.length ? h('section', { class: 'sheet-section' }, h('h3', 'Price changes'),
+        s.price_history?.length ? h('section', { class: 'sheet-section' }, h('h3', 'Price changes'),
           h('ul', { class: 'mini-list' }, s.price_history.map((p) => h('li',
             h('span', fmtDate(p.changed_on)),
             h('span', `${money(p.old_price, s.currency)} → `, h('strong', { class: p.new_price > p.old_price ? 'up' : 'down' }, money(p.new_price, s.currency))))))) : null,
-        s.payments.length ? h('section', { class: 'sheet-section' }, h('h3', 'Payment history'),
+        !s.payments ? h('p', { class: 'muted small' }, 'Changes and the payment history need a connection.') : s.payments.length ? h('section', { class: 'sheet-section' }, h('h3', 'Payment history'),
           h('ul', { class: 'mini-list' }, s.payments.map((p) => h('li', h('span', fmtDate(p.paid_on)), h('span', money(p.amount, p.currency)))))) : null);
     };
     load().catch((err) => { toast(err.message, 'error'); close(); });

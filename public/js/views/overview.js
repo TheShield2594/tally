@@ -11,7 +11,7 @@ export async function overview(ctx) {
       pageHead('Overview'),
       h('section', { class: 'card' }, emptyState('Nothing tracked yet', 'Add your first subscription and Tally will work out what you spend each month, what’s due next and what you’ve saved.',
         h('div', { class: 'empty-actions' },
-          h('button', { class: 'btn btn-primary', onclick: async () => { if (await openForm(ctx)) ctx.refresh(); } }, icon('plus', 18), 'Add subscription'),
+          h('button', { class: 'btn btn-primary', disabled: ctx.offline, onclick: async () => { if (await openForm(ctx)) ctx.refresh(); } }, icon('plus', 18), 'Add subscription'),
           h('a', { class: 'btn btn-ghost', href: '#/settings/data' }, 'Import from Wallos or a file')))));
   }
 
@@ -27,7 +27,7 @@ export async function overview(ctx) {
 
   const attention = [
     ...d.overdue.map((s) => attnRow(ctx, s, badge(`${-s.days_until} days overdue`, 'overdue'), `was due ${fmtDate(s.next_payment)}`,
-      h('button', { type: 'button', class: 'btn btn-small', 'aria-label': `Mark as paid: ${s.name}`, onclick: async (e) => {
+      h('button', { type: 'button', class: 'btn btn-small', disabled: ctx.offline, 'aria-label': `Mark as paid: ${s.name}`, onclick: async (e) => {
         const btn = e.currentTarget;
         if (btn.disabled) return;
         btn.disabled = true; // one payment per click, even on a double click

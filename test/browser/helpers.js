@@ -16,10 +16,10 @@ export async function launch({ demo = false } = {}) {
   const browser = await chromium.launch();
   let signedIn;
 
-  const newPage = async ({ theme = 'light', viewport = DESKTOP, signIn = demo } = {}) => {
+  const newPage = async ({ theme = 'light', viewport = DESKTOP, signIn = demo, serviceWorkers = 'block' } = {}) => {
     if (signIn) signedIn ??= await demoSession(browser, server.base);
     const context = await browser.newContext({
-      viewport, colorScheme: theme, reducedMotion: 'reduce', locale: 'en-US', serviceWorkers: 'block',
+      viewport, colorScheme: theme, reducedMotion: 'reduce', locale: 'en-US', serviceWorkers,
       bypassCSP: true, // lets axe be injected
       storageState: signIn ? signedIn : undefined,
     });

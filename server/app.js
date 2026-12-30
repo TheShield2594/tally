@@ -352,7 +352,7 @@ export function createApp({
   r.get('/api/subscriptions', ({ user }) => {
     domain.rollForward(db, user.id, today());
     return { subscriptions: domain.listSubscriptions(db, user.id, today()), currency: user.main_currency };
-  });
+  }, { readKey: true });
 
   r.post('/api/subscriptions', ({ user, body }) => {
     const s = readSub(body, user);
@@ -383,7 +383,7 @@ export function createApp({
     s.price_history = db.prepare('SELECT old_price, new_price, changed_on FROM price_changes WHERE subscription_id = ? ORDER BY changed_on DESC, id DESC').all(s.id).map(plain);
     s.total_paid = domain.round2(db.prepare('SELECT COALESCE(SUM(amount), 0) AS t FROM payments WHERE subscription_id = ?').get(s.id).t);
     return { subscription: s };
-  });
+  }, { readKey: true });
 
   r.put('/api/subscriptions/:id', ({ user, params, body }) => {
     const existing = getSub(params.id, user.id);
@@ -513,13 +513,14 @@ export function createApp({
   });
 
   // ---------- views ----------
-  r.get('/api/dashboard', ({ user }) => domain.dashboard(db, user, today()));
-  r.get('/api/stats', ({ user }) => domain.stats(db, user, today()));
+  r.get('/api/summary', ({ user, query }) => domain.summary(db, user, today(), v.num(query.get('limit'), 'Limit', { min: 1, max: 12, integer: true }) ?? 5), { readKey: true });
+  r.get('/api/dashboard', ({ user }) => domain.dashboard(db, user, today()), { readKey: true });
+  r.get('/api/stats', ({ user }) => domain.stats(db, user, today()), { readKey: true });
   r.get('/api/calendar', ({ user, query }) => {
     const month = query.get('month') || today().slice(0, 7);
     if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) throw bad('Month must look like 2026-01');
     return domain.calendar(db, user, month, today());
-  });
+  }, { readKey: true });
 
   // ---------- lists: categories, payment methods, members ----------
   const listRoutes = (base, table, { withColor = false } = {}) => {
@@ -634,15 +635,18 @@ export function createApp({
     return { ok: true };
   }, { demoBlocked: true });
 
-  r.post('/api/settings/api-key', ({ user }) => {
-    const key = `tly_${auth.randomToken(24)}`;
-    db.prepare('UPDATE users SET api_key_hash = ? WHERE id = ?').run(auth.sha256(key), user.id);
-    return { api_key: key };
-  }, { demoBlocked: true });
-  r.delete('/api/settings/api-key', ({ user }) => {
-    db.prepare('UPDATE users SET api_key_hash = NULL WHERE id = ?').run(user.id);
-    return { ok: true };
-  });
+  // The read-only key opens only the routes marked readKey: what you spend, never settings, exports or changes.
+  for (const [path, column, prefix] of [['api-key', 'api_key_hash', 'tly_'], ['read-key', 'read_key_hash', 'tlyr_']]) {
+    r.post(`/api/settings/${path}`, ({ user }) => {
+      const key = `${prefix}${auth.randomToken(24)}`;
+      db.prepare(`UPDATE users SET ${column} = ? WHERE id = ?`).run(auth.sha256(key), user.id);
+      return { api_key: key };
+    }, { demoBlocked: true });
+    r.delete(`/api/settings/${path}`, ({ user }) => {
+      db.prepare(`UPDATE users SET ${column} = NULL WHERE id = ?`).run(user.id);
+      return { ok: true };
+    });
+  }
 
   r.get('/api/settings/calendar-feed', ({ user }) => ({ token: user.calendar_token }));
   r.post('/api/settings/calendar-feed', ({ user }) => {
@@ -806,7 +810,8 @@ export function createApp({
 
     let user = null;
     const bearer = /^Bearer\s+(.+)$/i.exec(req.headers.authorization || '')?.[1];
-    if (bearer) user = auth.userFromApiKey(db, bearer.trim());
+    let readOnly = false;
+    if (bearer) ({ user, readOnly } = auth.userFromApiKey(db, bearer.trim()) ?? { user: null, readOnly: false });
     else user = auth.userFromSession(db, parseCookies(req.headers.cookie)[COOKIE]);
 
     // Browsers can't add custom headers to cross-site form posts, so requiring
@@ -815,6 +820,7 @@ export function createApp({
       return send(res, 403, { error: 'Missing request header' });
     }
     if (!route.opts.public && !user) return send(res, 401, { error: 'Please sign in' });
+    if (readOnly && !route.opts.readKey) return send(res, 403, { error: 'This key is read-only and can’t be used here' });
     if (route.opts.demoBlocked && isDemoUser(user)) return send(res, 403, { error: 'That’s turned off in the demo.' });
 
     const body = route.opts.raw || req.method === 'GET' ? {} : await readJson(req, 20_000_000);

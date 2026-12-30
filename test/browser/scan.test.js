@@ -96,7 +96,7 @@ test('first run, account security and admin', async () => {
     await assertAccessible(page, 'reminder channel dialog');
 
     await app.open(page, 'settings/integrations');
-    await page.getByRole('button', { name: 'Create key' }).click();
+    await page.getByRole('button', { name: 'Create key', exact: true }).click();
     await page.getByRole('dialog', { name: 'Your API key' }).waitFor();
     await assertAccessible(page, 'API key dialog');
 

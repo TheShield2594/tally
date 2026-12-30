@@ -283,6 +283,21 @@ function pick(s) {
   };
 }
 
+/** The few numbers a widget or a home automation sensor needs. */
+export function summary(db, user, today, limit = 5) {
+  const d = dashboard(db, user, today);
+  return {
+    today,
+    currency: d.currency,
+    monthly_total: d.monthly_total,
+    left_this_month: d.month.remaining,
+    paid_this_month: d.month.paid,
+    budget_left: d.budget?.left ?? null,
+    overdue: d.overdue.length,
+    next_payments: d.upcoming.slice(0, limit).map((p) => ({ name: p.name, date: p.date, days_until: D.diffDays(today, p.date), amount: p.price, currency: p.currency })),
+  };
+}
+
 export function stats(db, user, today) {
   rollForward(db, user.id, today);
   const subs = listSubscriptions(db, user.id, today);

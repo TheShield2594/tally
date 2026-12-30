@@ -327,6 +327,17 @@ function channelForm(types, c) {
 // ---------- calendar feed & API ----------
 async function integrations(ctx) {
   const wrap = h('div', { class: 'stack' });
+  const keyButtons = (path, flag, what) => h('div', { class: 'form-actions' },
+    ctx.user[flag] ? h('button', { class: 'btn btn-ghost danger-text', onclick: async () => { await api.del(`/api/settings/${path}`); ctx.setUser({ ...ctx.user, [flag]: false }); draw(); } }, `Revoke ${what}`) : null,
+    h('button', { class: 'btn btn-ghost', onclick: async () => {
+      let key;
+      try { key = (await api.post(`/api/settings/${path}`)).api_key; } catch (err) { toast(err.message, 'error'); return; }
+      ctx.setUser({ ...ctx.user, [flag]: true });
+      await openDialog((close) => h('div', { class: 'dialog-body dialog-small' }, h('h2', what === 'key' ? 'Your API key' : 'Your read-only key'), h('p', { class: 'muted' }, 'Copy it now; it won’t be shown again.'),
+        h('div', { class: 'copy-row' }, h('input', { readonly: true, value: key, 'aria-label': 'API key' }), h('button', { class: 'btn btn-ghost', onclick: () => navigator.clipboard.writeText(key).then(() => toast('Copied')) }, 'Copy')),
+        h('div', { class: 'dialog-actions' }, h('button', { class: 'btn btn-primary', onclick: () => close() }, 'Done'))));
+      draw();
+    } }, `${ctx.user[flag] ? 'Replace' : 'Create'} ${what}`));
   const draw = async () => {
     const { token } = await api.get('/api/settings/calendar-feed');
     const feedUrl = token ? `${location.origin}/calendar/${token}.ics` : null;
@@ -338,17 +349,10 @@ async function integrations(ctx) {
           feedUrl ? h('button', { class: 'btn btn-ghost danger-text', onclick: async () => { await api.del('/api/settings/calendar-feed'); draw(); } }, 'Turn off') : null,
           h('button', { class: 'btn btn-ghost', onclick: async () => { await api.post('/api/settings/calendar-feed'); toast(feedUrl ? 'New link made; the old one stops working' : 'Feed on'); draw(); } }, feedUrl ? 'Make a new link' : 'Turn on')),
         h('p', { class: 'muted small' }, 'Anyone with the link can see your subscription names and prices, so keep it private.')),
-      card('API key', 'For scripts and home automation. Send it as “Authorization: Bearer <key>” to any /api address.',
-        h('div', { class: 'form-actions' },
-          ctx.user.has_api_key ? h('button', { class: 'btn btn-ghost danger-text', onclick: async () => { await api.del('/api/settings/api-key'); ctx.setUser({ ...ctx.user, has_api_key: false }); draw(); } }, 'Revoke key') : null,
-          h('button', { class: 'btn btn-ghost', onclick: async () => {
-            const { api_key } = await api.post('/api/settings/api-key');
-            ctx.setUser({ ...ctx.user, has_api_key: true });
-            await openDialog((close) => h('div', { class: 'dialog-body dialog-small' }, h('h2', 'Your API key'), h('p', { class: 'muted' }, 'Copy it now; it won’t be shown again.'),
-              h('div', { class: 'copy-row' }, h('input', { readonly: true, value: api_key, 'aria-label': 'API key' }), h('button', { class: 'btn btn-ghost', onclick: () => navigator.clipboard.writeText(api_key).then(() => toast('Copied')) }, 'Copy')),
-              h('div', { class: 'dialog-actions' }, h('button', { class: 'btn btn-primary', onclick: () => close() }, 'Done'))));
-            draw();
-          } }, ctx.user.has_api_key ? 'Replace key' : 'Create key'))));
+      card('Read-only key', 'For widgets and dashboards, such as Home Assistant. It can see your subscriptions and totals, and can’t change anything, export your data or open your settings.',
+        keyButtons('read-key', 'has_read_key', 'read-only key')),
+      card('API key', 'For scripts that add or change subscriptions. It can do almost everything you can, so prefer the read-only key where that’s enough. Send either as “Authorization: Bearer <key>”.',
+        keyButtons('api-key', 'has_api_key', 'key')));
   };
   await draw();
   return wrap;

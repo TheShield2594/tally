@@ -177,6 +177,9 @@ const MIGRATIONS = [
   CREATE INDEX shares_member ON subscription_shares(member_id);
   ALTER TABLE users ADD COLUMN show_my_share INTEGER NOT NULL DEFAULT 0;
   `,
+  `
+  ALTER TABLE users ADD COLUMN read_key_hash TEXT;
+  `,
 ];
 
 export function openDatabase(file) {

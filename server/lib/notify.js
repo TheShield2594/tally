@@ -163,21 +163,23 @@ export function dueReminders(db, userId, today) {
     // Nothing is taken on or after the day a planned cancellation takes effect.
     const willPay = !s.paid && !(s.cancel_at && s.next_payment >= s.cancel_at);
     if (willPay && s.next_payment && s.days_until >= 0 && s.days_until <= s.notify_days && !wasSent(s, key)) {
-      items.push({ id: s.id, kind: 'payment', key, line: `${s.name}: ${money(s.due_price, s.currency)} ${when(s.days_until)} (${s.next_payment})` });
+      items.push({ id: s.id, cancel_url: s.cancel_url, kind: 'payment', key, line: `${s.name}: ${money(s.due_price, s.currency)} ${when(s.days_until)} (${s.next_payment})` });
     } else if (s.flags.includes('overdue') && !wasSent(s, `overdue:${key}`)) {
-      items.push({ id: s.id, kind: 'overdue', key: `overdue:${key}`, line: `${s.name}: ${money(s.due_price, s.currency)} was due ${s.next_payment}` });
+      items.push({ id: s.id, cancel_url: s.cancel_url, kind: 'overdue', key: `overdue:${key}`, line: `${s.name}: ${money(s.due_price, s.currency)} was due ${s.next_payment}` });
     }
     if (s.trial_end && s.trial_days >= 0 && s.trial_days <= s.notify_days && !wasSent(s, `trial:${s.trial_end}`)) {
-      items.push({ id: s.id, kind: 'trial', key: `trial:${s.trial_end}`, line: trialLine(s) });
+      items.push({ id: s.id, cancel_url: s.cancel_url, kind: 'trial', key: `trial:${s.trial_end}`, line: trialLine(s) });
     }
     if (s.cancel_at) {
       // It's marked cancelled on the day itself, so the day before is the last chance to say so.
       const days = D.diffDays(today, s.cancel_at);
       if (days >= 0 && days <= Math.max(1, s.notify_days) && !wasSent(s, `cancel:${s.cancel_at}`)) {
-        items.push({ id: s.id, kind: 'cancellation', key: `cancel:${s.cancel_at}`, line: `${s.name}: planned to end ${when(days)} (${s.cancel_at})` });
+        items.push({ id: s.id, cancel_url: s.cancel_url, kind: 'cancellation', key: `cancel:${s.cancel_at}`, line: `${s.name}: planned to end ${when(days)} (${s.cancel_at})` });
       }
     }
   }
+  // Every reminder but "overdue" is a chance to stop paying, so say where.
+  for (const i of items) if (i.kind !== 'overdue' && i.cancel_url) i.line += `. To cancel with the provider: ${i.cancel_url}`;
   return items;
 }
 
@@ -205,7 +207,7 @@ export async function runReminders(db, { today = D.today(), log = console, push 
       if (!items.length) continue;
       const title = items.length === 1 ? 'Tally: 1 reminder' : `Tally: ${items.length} reminders`;
       const body = items.map((i) => `• ${i.line}`).join('\n');
-      const results = await Promise.allSettled(channels.map((c) => deliver(c, { title, body, items: items.map(({ id: sid, kind, line }) => ({ subscription_id: sid, kind, text: line })) })));
+      const results = await Promise.allSettled(channels.map((c) => deliver(c, { title, body, items: items.map(({ id: sid, kind, line, cancel_url }) => ({ subscription_id: sid, kind, text: line, cancel_url })) })));
       results.forEach((r, i) => { if (r.status === 'rejected') log.warn(`Reminder via ${channels[i].type} failed: ${r.reason?.message}`); });
       let delivered = results.some((r) => r.status === 'fulfilled');
       if (browsers) {

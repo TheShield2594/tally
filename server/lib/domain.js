@@ -1,6 +1,7 @@
 // Billing rules: costs, renewals, savings and the numbers behind each view.
 import * as D from './dates.js';
 import { transaction, plain } from './db.js';
+import { getService } from '../../public/js/services.js';
 
 export const COLORS = ['blue', 'lavender', 'mint', 'gray', 'peach', 'rose'];
 const PRICE_UP_WINDOW_DAYS = 90;
@@ -38,6 +39,12 @@ export function firstFullPayment(sub) {
   const [first] = D.occurrences(sub.next_payment, sub.interval_unit, sub.interval_count, sub.billing_day, sub.trial_end, '9999-12-31', 1);
   return first && !(sub.cancel_at && sub.cancel_at <= first) ? first : null;
 }
+
+/** Where to cancel with the provider: the subscription's own link, else its service's. */
+export const cancelUrl = (sub) => (sub.cancel_url ?? getService(sub.service)?.cancelUrl) || null;
+
+/** How to store a link: null when it's what the service gives anyway, so corrections to the list reach it; empty when cleared. */
+export const storedCancelUrl = (url, service) => (url === (getService(service)?.cancelUrl ?? null) ? null : url ?? '');
 
 export function monthlyCost(sub, price = sub.price) {
   return price * D.paymentsPerMonth(sub.interval_unit, sub.interval_count);
@@ -121,6 +128,7 @@ export function decorate(db, sub, rates, today) {
   s.current_price = active ? priceOn(s, today) : s.price;
   const monthly = recurring ? toMain(monthlyCost(s, s.current_price), s.currency, rates) : 0;
   s.monthly_cost = round2(monthly);
+  s.cancel_url = cancelUrl(s);
   s.yearly_cost = round2(monthly * 12);
   // Unrounded, for totals: summing rounded per-item costs drifts (100/year shows as 99.96).
   Object.defineProperty(s, 'monthly_exact', { value: monthly, enumerable: false });

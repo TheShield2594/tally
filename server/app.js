@@ -269,7 +269,7 @@ export function createApp({
   // Validators report the label people see; the form needs the input name.
   const SUB_FIELD_NAMES = {
     Name: 'name', Price: 'price', Currency: 'currency', 'Billing interval': 'interval_count', 'Next payment': 'next_payment',
-    'Start date': 'start_date', Website: 'url', Notes: 'notes', 'Reminder days': 'notify_days', 'Trial end': 'trial_end', 'Trial price': 'trial_price', 'Cancel on': 'cancel_at',
+    'Start date': 'start_date', Website: 'url', 'Cancellation page': 'cancel_url', Notes: 'notes', 'Reminder days': 'notify_days', 'Trial end': 'trial_end', 'Trial price': 'trial_price', 'Cancel on': 'cancel_at',
   };
   const readSub = (body, userId, existing) => {
     try {
@@ -303,6 +303,7 @@ export function createApp({
       trial_price: body.trial_price === undefined ? existing?.trial_price ?? null : v.num(body.trial_price, 'Trial price', { min: 0, max: 1e9 }),
       cancel_at: v.date(body.cancel_at, 'Cancel on'),
     };
+    s.cancel_url = body.cancel_url === undefined ? existing?.cancel_url ?? null : domain.storedCancelUrl(v.url(body.cancel_url, 'Cancellation page'), s.service);
     if (!s.trial_end) s.trial_price = null;
     if (s.cancel_at && s.cancel_at < today() && !existing) throw bad('Cancel date is in the past. Add it as cancelled instead.', { field: 'cancel_at' });
     const dateChanged = !existing || existing.next_payment !== s.next_payment || existing.interval_unit !== s.interval_unit;

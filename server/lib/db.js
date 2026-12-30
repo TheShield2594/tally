@@ -151,6 +151,10 @@ const MIGRATIONS = [
   ALTER TABLE subscriptions ADD COLUMN paused_at TEXT;
   ALTER TABLE subscriptions ADD COLUMN resume_at TEXT;
   `,
+  // Null: use the service's own cancellation page, if it has one. Empty: cleared by hand.
+  `
+  ALTER TABLE subscriptions ADD COLUMN cancel_url TEXT;
+  `,
 ];
 
 export function openDatabase(file) {

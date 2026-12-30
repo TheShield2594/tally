@@ -3,7 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { transaction, plain } from './db.js';
 import { bad } from './http.js';
 import * as D from './dates.js';
-import { COLORS } from './domain.js';
+import { COLORS, cancelUrl, storedCancelUrl } from './domain.js';
 import { getService, matchService } from '../../public/js/services.js';
 
 const SUB_FIELDS = ['name', 'price', 'currency', 'interval_unit', 'interval_count', 'next_payment', 'billing_day', 'start_date', 'auto_renew',
@@ -17,6 +17,7 @@ export function exportJson(db, user) {
   const nameOf = (list, id) => list.find((x) => x.id === id)?.name ?? null;
   const subs = all('SELECT * FROM subscriptions WHERE user_id = ? ORDER BY id').map((s) => {
     const out = Object.fromEntries(SUB_FIELDS.map((f) => [f, s[f]]));
+    out.cancel_url = cancelUrl(s);
     out.category = nameOf(cats, s.category_id);
     out.payment_method = nameOf(pms, s.payment_method_id);
     out.member = nameOf(mems, s.member_id);
@@ -106,6 +107,8 @@ export function importJson(db, user, data, { ensureCurrency }) {
       const currency = cleanCode(raw.currency, user.main_currency);
       ensureCurrency(user.id, currency);
       const next = cleanDate(raw.next_payment) || D.today();
+      // Files from elsewhere (and older backups) don't name a service, so go by the subscription's name.
+      const service = (raw.service === undefined ? matchService(raw.name) : getService(raw.service))?.id ?? null;
       const id = insertSub(db, user.id, {
         name: raw.name.trim().slice(0, 120),
         price: Math.max(0, cleanNum(raw.price)),
@@ -119,8 +122,8 @@ export function importJson(db, user, data, { ensureCurrency }) {
         url: cleanUrl(raw.url),
         notes: typeof raw.notes === 'string' ? raw.notes.slice(0, 5000) : null,
         color: COLORS.includes(raw.color) ? raw.color : 'blue',
-        // Files from elsewhere (and older backups) don't name a service, so go by the subscription's name.
-        service: (raw.service === undefined ? matchService(raw.name) : getService(raw.service))?.id ?? null,
+        service,
+        cancel_url: raw.cancel_url === undefined ? null : storedCancelUrl(cleanUrl(raw.cancel_url), service),
         notify: raw.notify ? 1 : 0,
         notify_days: Math.max(0, Math.min(60, Math.round(cleanNum(raw.notify_days, 3)))),
         status: ['cancelled', 'paused'].includes(raw.status) ? raw.status : 'active',

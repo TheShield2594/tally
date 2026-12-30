@@ -26,6 +26,8 @@ export function openForm(ctx, sub = null) {
       onPick: (service) => {
         const category = service && L.categories.find((c) => c.name.toLowerCase() === service.category.toLowerCase());
         suggest(form.elements.url, service?.url ?? '');
+        // Another service's cancellation page would be wrong, so this one always follows the service.
+        if (!touched.has('cancel_url')) form.elements.cancel_url.value = service?.cancelUrl ?? '';
         suggest(form.elements.category_id, String(category?.id ?? ''));
         const color = service?.color ?? 'blue';
         if (!sub && !touched.has('color')) form.querySelector(`[name=color][value=${color}]`).checked = true;
@@ -90,7 +92,7 @@ export function openForm(ctx, sub = null) {
         field('Category', select('category_id', [['', 'None'], ...L.categories.map((c) => [c.id, c.name])], s.category_id)),
         field('Paid with', select('payment_method_id', [['', 'None'], ...L.paymentMethods.map((c) => [c.id, c.name])], s.payment_method_id)),
         field('Paid by', select('member_id', [['', 'Me'], ...L.members.map((c) => [c.id, c.name])], s.member_id))),
-      h('details', { class: 'more', open: !!(sub && (sub.url || sub.notes || sub.trial_end || sub.notify || sub.cancel_at)) },
+      h('details', { class: 'more', open: !!(sub && (sub.url || sub.cancel_url || sub.notes || sub.trial_end || sub.notify || sub.cancel_at)) },
         h('summary', 'More options'),
         h('div', { class: 'grid-2' },
           field('Trial ends', h('input', { name: 'trial_end', type: 'date', value: s.trial_end || '' })),
@@ -103,7 +105,9 @@ export function openForm(ctx, sub = null) {
           h('div', { class: 'joined small' },
             h('input', { name: 'notify_days', type: 'number', min: 0, max: 60, value: s.notify_days ?? 3, 'aria-label': 'Days before' }),
             h('span', { class: 'joined-text' }, 'days before'))),
-        field('Website', h('input', { name: 'url', type: 'url', value: s.url || '', placeholder: 'https://' })),
+        h('div', { class: 'grid-2' },
+          field('Website', h('input', { name: 'url', type: 'url', value: s.url || '', placeholder: 'https://' })),
+          field('Cancellation page', h('input', { name: 'cancel_url', type: 'url', value: s.cancel_url || '', placeholder: 'https://' }), 'Where to cancel with the provider. Shown in reminders.')),
         field('Notes', h('textarea', { name: 'notes', rows: 3, maxlength: 5000 }, s.notes || '')),
         h('div', { class: 'field' }, h('span', { class: 'label' }, 'Color'), colorPicker('color', s.color)),
         logoField),
@@ -217,6 +221,7 @@ export function openDetail(ctx, id) {
           row('Started', s.start_date && fmtDate(s.start_date)),
           row('Reminder', s.notify ? `${s.notify_days} day${s.notify_days === 1 ? '' : 's'} before` : 'Off'),
           row('Website', s.url && h('a', { href: s.url, target: '_blank', rel: 'noopener noreferrer' }, new URL(s.url).host)),
+          row('To cancel', s.cancel_url && cancelLink(s)),
           row('Paid so far', s.total_paid ? money(s.total_paid, s.currency) : null)),
         s.notes ? h('section', { class: 'sheet-section' }, h('h3', 'Notes'), h('p', { class: 'notes' }, s.notes)) : null,
         s.price_history.length ? h('section', { class: 'sheet-section' }, h('h3', 'Price changes'),
@@ -230,6 +235,8 @@ export function openDetail(ctx, id) {
     return body;
   }, { className: 'sheet', label: 'Subscription details' });
 }
+
+const cancelLink = (s) => h('a', { href: s.cancel_url, target: '_blank', rel: 'noopener noreferrer' }, 'Cancel with the provider');
 
 /** Pause, or change when a paused subscription resumes. */
 export function pauseDialog(s) {
@@ -266,6 +273,7 @@ export function cancelDialog(s) {
     sync();
     const form = h('form', { class: 'dialog-body dialog-small' },
       h('h2', `Cancel ${s.name}`),
+      h('p', 'Tally only keeps track; it doesn’t cancel anything for you.', s.cancel_url ? [' ', cancelLink(s), ' first.'] : ' Cancel with the provider too.'),
       h('p', { class: 'muted' }, 'Pick the day it stops. A future date keeps it running until then, which is handy when you’ve already paid for the period.'),
       field('Stops on', dateInput),
       remind,

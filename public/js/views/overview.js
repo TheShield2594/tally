@@ -6,7 +6,7 @@ export async function overview(ctx) {
   const d = await api.get('/api/dashboard');
   const cur = d.currency;
 
-  if (!d.counts.active && !d.counts.cancelled) {
+  if (!d.counts.active && !d.counts.paused && !d.counts.cancelled) {
     return h('div', { class: 'page' },
       pageHead('Overview'),
       h('section', { class: 'card' }, emptyState('Nothing tracked yet', 'Add your first subscription and Tally will work out what you spend each month, what’s due next and what you’ve saved.',
@@ -16,7 +16,7 @@ export async function overview(ctx) {
   }
 
   const cells = [
-    stripCell('Per month', moneyShort(d.monthly_total, cur), `${d.counts.active} active`, 'blue'),
+    stripCell('Per month', moneyShort(d.monthly_total, cur), `${d.counts.active} active${d.counts.paused ? `, ${d.counts.paused} paused` : ''}`, 'blue'),
     stripCell('Per year', moneyShort(d.yearly_total, cur), 'at today’s prices', 'lavender'),
     stripCell('Left this month', moneyShort(d.month.remaining, cur), `${moneyShort(d.month.paid, cur)} paid so far`, 'mint'),
     d.budget

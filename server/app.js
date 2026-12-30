@@ -375,7 +375,7 @@ export function createApp({
     getSub(params.id, user.id);
     domain.rollForward(db, user.id, today());
     const s = getSub(params.id, user.id);
-    if (s.status !== 'active') throw bad('This subscription is cancelled');
+    if (s.status !== 'active') throw bad(`This subscription is ${s.status}`);
     if (s.interval_unit === 'once' && domain.isPaidOnce(db, s)) throw bad('This purchase is already paid');
     domain.markPaid(db, s, today());
     return { subscription: subOut(s.id, user) };
@@ -395,9 +395,33 @@ export function createApp({
         // Cancelling with an earlier date undoes renewals logged after it.
         const undone = db.prepare('SELECT MIN(paid_on) AS first FROM payments WHERE subscription_id = ? AND paid_on > ?').get(s.id, on).first;
         db.prepare('DELETE FROM payments WHERE subscription_id = ? AND paid_on > ?').run(s.id, on);
-        db.prepare(`UPDATE subscriptions SET status = 'cancelled', cancelled_at = ?, cancel_at = NULL, next_payment = COALESCE(?, next_payment), updated_at = datetime('now') WHERE id = ?`).run(on, undone, s.id);
+        db.prepare(`UPDATE subscriptions SET status = 'cancelled', cancelled_at = ?, cancel_at = NULL, paused_at = NULL, resume_at = NULL, next_payment = COALESCE(?, next_payment), updated_at = datetime('now') WHERE id = ?`).run(on, undone, s.id);
       });
     }
+    return { subscription: subOut(s.id, user) };
+  });
+
+  // Pausing something already paused changes its resume date.
+  r.post('/api/subscriptions/:id/pause', ({ user, params, body }) => {
+    const resumeAt = v.date(body.resume_at, 'Resume date');
+    if (resumeAt && resumeAt <= today()) throw bad('The resume date must be in the future', { field: 'resume_at' });
+    getSub(params.id, user.id);
+    // Log automatic renewals that were already due, so pausing doesn't drop them.
+    domain.rollForward(db, user.id, today());
+    const s = getSub(params.id, user.id);
+    if (s.status === 'cancelled') throw bad('This subscription is cancelled');
+    if (s.interval_unit === 'once') throw bad('A one-time purchase can’t be paused');
+    db.prepare(`UPDATE subscriptions SET status = 'paused', paused_at = ?, resume_at = ?, updated_at = datetime('now') WHERE id = ?`)
+      .run(s.status === 'paused' ? s.paused_at : today(), resumeAt, s.id);
+    return { subscription: subOut(s.id, user) };
+  });
+
+  r.post('/api/subscriptions/:id/resume', ({ user, params }) => {
+    getSub(params.id, user.id);
+    domain.rollForward(db, user.id, today());
+    const s = getSub(params.id, user.id);
+    if (s.status === 'cancelled') throw bad('This subscription is cancelled');
+    if (s.status === 'paused') domain.resume(db, s, today());
     return { subscription: subOut(s.id, user) };
   });
 
@@ -409,7 +433,7 @@ export function createApp({
       while (next < today() && guard++ < 5000) next = D.nextCycle(next, s.interval_unit, s.interval_count, s.billing_day);
     }
     const billingDay = body.next_payment ? Number(next.slice(8, 10)) : s.billing_day;
-    db.prepare(`UPDATE subscriptions SET status = 'active', cancelled_at = NULL, cancel_at = NULL, next_payment = ?, billing_day = ?, updated_at = datetime('now') WHERE id = ?`).run(next, billingDay, s.id);
+    db.prepare(`UPDATE subscriptions SET status = 'active', cancelled_at = NULL, cancel_at = NULL, paused_at = NULL, resume_at = NULL, next_payment = ?, billing_day = ?, updated_at = datetime('now') WHERE id = ?`).run(next, billingDay, s.id);
     return { subscription: subOut(s.id, user) };
   });
 

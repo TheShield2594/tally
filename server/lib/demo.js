@@ -16,6 +16,7 @@ const SUBSCRIPTIONS = [
   ['Design tools', 59.99, 'USD', 'year', 1, 83, 'Software', 'mint', { payment: 'Debit card' }],
   ['Password manager', 36, 'USD', 'year', 1, 183, 'Software', 'blue', { payment: 'Credit card' }],
   ['Kids’ games', 6.99, 'USD', 'month', 1, 26, 'Entertainment', 'lavender', { payment: 'PayPal', member: 'Sam', cancelInDays: 26 }],
+  ['Meal planner', 9.99, 'USD', 'month', 1, 14, 'Other', 'mint', { payment: 'PayPal', historyMonths: 5, pausedDaysAgo: 10, resumeInDays: 40 }],
   ['Language course', 89, 'USD', 'once', 1, -40, 'Other', 'peach', { payment: 'Credit card' }],
 ];
 
@@ -52,6 +53,11 @@ export function seedDemo(db, { today, createUser }) {
         x.notify ? 1 : 0, 'active', x.trialInDays ? D.addDays(today, x.trialInDays) : null, x.cancelInDays ? D.addDays(today, x.cancelInDays) : null,
         null, null, name === 'Streaming plan' ? 'Family plan, shared with Sam.' : null, started);
       const subId = Number(lastInsertRowid);
+      if (x.pausedDaysAgo) {
+        set(subId, 'status', 'paused');
+        set(subId, 'paused_at', D.addDays(today, -x.pausedDaysAgo));
+        set(subId, 'resume_at', D.addDays(today, x.resumeInDays));
+      }
       if (x.trialPrice != null) set(subId, 'trial_price', x.trialPrice);
 
       // Payment history up to today.

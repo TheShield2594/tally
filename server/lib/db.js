@@ -147,6 +147,10 @@ const MIGRATIONS = [
   `
   ALTER TABLE subscriptions ADD COLUMN trial_price REAL;
   `,
+  `
+  ALTER TABLE subscriptions ADD COLUMN paused_at TEXT;
+  ALTER TABLE subscriptions ADD COLUMN resume_at TEXT;
+  `,
 ];
 
 export function openDatabase(file) {

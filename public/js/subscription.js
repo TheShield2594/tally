@@ -173,6 +173,12 @@ export function openDetail(ctx, id) {
       if (s.status === 'active') {
         if ((s.flags.includes('overdue') || !s.auto_renew) && !s.paid) actions.push(act('Mark as paid', async () => { await api.post(`/api/subscriptions/${s.id}/pay`); toast('Payment logged'); await done(); }, 'btn-primary', 'check'));
         actions.push(act('Edit', async () => { if (await openForm(ctx, s)) done(); }, 'btn-ghost', 'edit'));
+        if (s.interval_unit !== 'once') actions.push(act('Pause', async () => { if (await pauseDialog(s)) done(); }, 'btn-ghost', 'pause'));
+        actions.push(act('Cancel', async () => { if (await cancelDialog(s)) done(); }, 'btn-ghost', 'x'));
+      } else if (s.status === 'paused') {
+        actions.push(act('Resume', async () => { await api.post(`/api/subscriptions/${s.id}/resume`); toast('Resumed'); await done(); }, 'btn-primary', 'refresh'));
+        actions.push(act('Resume date', async () => { if (await pauseDialog(s)) done(); }, 'btn-ghost', 'calendar'));
+        actions.push(act('Edit', async () => { if (await openForm(ctx, s)) done(); }, 'btn-ghost', 'edit'));
         actions.push(act('Cancel', async () => { if (await cancelDialog(s)) done(); }, 'btn-ghost', 'x'));
       } else {
         actions.push(act('Reactivate', async () => { await api.post(`/api/subscriptions/${s.id}/reactivate`); toast('Reactivated'); await done(); }, 'btn-primary', 'refresh'));
@@ -199,11 +205,13 @@ export function openDetail(ctx, id) {
           s.full_price_from ? h('div', { class: 'muted small' }, `then ${money(s.price, s.currency)}${perUnit(s.interval_unit, s.interval_count)} from ${fmtDate(s.full_price_from)}`) : null),
         h('div', { class: 'actions-row' }, actions),
         h('dl', { class: 'kvs' },
-          row(s.interval_unit === 'once' ? 'Bought' : s.status === 'active' ? 'Next payment' : 'Was due', s.next_payment ? `${fmtDate(s.next_payment, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' })}${s.status === 'active' ? ` · ${relDays(s.days_until)}` : ''}` : null),
+          row(s.interval_unit === 'once' ? 'Bought' : s.status === 'active' ? 'Next payment' : 'Was due', s.next_payment && s.status !== 'paused' ? `${fmtDate(s.next_payment, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' })}${s.status === 'active' ? ` · ${relDays(s.days_until)}` : ''}` : null),
           row('Billing', `${cycleLabel(s.interval_unit, s.interval_count)} · ${s.auto_renew ? 'renews automatically' : 'paid by hand'}`),
           s.interval_unit !== 'once' ? row('Per month / year', `${money(s.monthly_cost, cur)} / ${money(s.yearly_cost, cur)}`) : null,
           row('Category', s.category_name), row('Paid with', s.payment_method_name), row('Paid by', s.member_name),
           row(s.trial_price > 0 ? 'Trial ends' : 'Free trial ends', s.trial_end && fmtDate(s.trial_end)),
+          row('Paused on', s.paused_at && fmtDate(s.paused_at)),
+          row('Resumes on', s.status === 'paused' ? (s.resume_at ? fmtDate(s.resume_at) : 'When you say so') : null),
           row('Cancels on', s.cancel_at && fmtDate(s.cancel_at)),
           row('Cancelled on', s.cancelled_at && fmtDate(s.cancelled_at)),
           row('Started', s.start_date && fmtDate(s.start_date)),
@@ -223,9 +231,34 @@ export function openDetail(ctx, id) {
   }, { className: 'sheet', label: 'Subscription details' });
 }
 
+/** Pause, or change when a paused subscription resumes. */
+export function pauseDialog(s) {
+  const paused = s.status === 'paused';
+  const tomorrow = new Date(Date.parse(today()) + 86400000).toISOString().slice(0, 10);
+  return openDialog((close) => {
+    const form = h('form', { class: 'dialog-body dialog-small' },
+      h('h2', paused ? `When does ${s.name} resume?` : `Pause ${s.name}`),
+      h('p', { class: 'muted' }, 'While it’s paused it has no payments or reminders and isn’t in your totals. Tally only keeps track: pause it with the provider too.'),
+      field('Resumes on', h('input', { type: 'date', name: 'resume_at', min: tomorrow, value: s.resume_at || '' }), 'Optional. It becomes active again by itself, with the next payment on or after this date.'),
+      h('div', { class: 'dialog-actions' },
+        h('button', { type: 'button', class: 'btn btn-ghost', onclick: () => close(false) }, paused ? 'Close' : 'Keep it running'),
+        h('button', { type: 'submit', class: 'btn btn-primary' }, paused ? 'Save' : 'Pause')));
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const { value } = form.elements.resume_at;
+      try {
+        await api.post(`/api/subscriptions/${s.id}/pause`, { resume_at: value });
+        toast(value ? `Paused until ${fmtDate(value)}` : 'Paused');
+        close(true);
+      } catch (err) { showFormError(form, err); }
+    });
+    return form;
+  });
+}
+
 export function cancelDialog(s) {
   return openDialog((close) => {
-    const dateInput = h('input', { type: 'date', name: 'date', value: s.next_payment && s.next_payment > today() && s.auto_renew ? s.next_payment : today() });
+    const dateInput = h('input', { type: 'date', name: 'date', value: s.status === 'active' && s.next_payment && s.next_payment > today() && s.auto_renew ? s.next_payment : today() });
     const remindBox = h('input', { type: 'checkbox', name: 'notify', checked: true });
     const remind = h('label', { class: 'check' }, remindBox, h('span', h('strong', 'Remind me before it ends'), h('small', 'Sent through the channels in Settings → Reminders.')));
     const sync = () => { remind.hidden = !(dateInput.value > today()); };

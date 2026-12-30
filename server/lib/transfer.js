@@ -7,7 +7,7 @@ import { COLORS } from './domain.js';
 import { getService, matchService } from '../../public/js/services.js';
 
 const SUB_FIELDS = ['name', 'price', 'currency', 'interval_unit', 'interval_count', 'next_payment', 'billing_day', 'start_date', 'auto_renew',
-  'url', 'notes', 'color', 'service', 'notify', 'notify_days', 'status', 'trial_end', 'trial_price', 'cancel_at', 'cancelled_at'];
+  'url', 'notes', 'color', 'service', 'notify', 'notify_days', 'status', 'trial_end', 'trial_price', 'cancel_at', 'cancelled_at', 'paused_at', 'resume_at'];
 
 export function exportJson(db, user) {
   const all = (sql) => db.prepare(sql).all(user.id).map(plain);
@@ -123,11 +123,13 @@ export function importJson(db, user, data, { ensureCurrency }) {
         service: (raw.service === undefined ? matchService(raw.name) : getService(raw.service))?.id ?? null,
         notify: raw.notify ? 1 : 0,
         notify_days: Math.max(0, Math.min(60, Math.round(cleanNum(raw.notify_days, 3)))),
-        status: raw.status === 'cancelled' ? 'cancelled' : 'active',
+        status: ['cancelled', 'paused'].includes(raw.status) ? raw.status : 'active',
         trial_end: cleanDate(raw.trial_end),
         trial_price: cleanDate(raw.trial_end) && raw.trial_price != null ? Math.max(0, cleanNum(raw.trial_price)) : null,
         cancel_at: cleanDate(raw.cancel_at),
         cancelled_at: cleanDate(raw.cancelled_at),
+        paused_at: raw.status === 'paused' ? cleanDate(raw.paused_at) : null,
+        resume_at: raw.status === 'paused' ? cleanDate(raw.resume_at) : null,
         category_id: find.category(raw.category),
         payment_method_id: find.paymentMethod(raw.payment_method),
         member_id: find.member(raw.member),
@@ -209,8 +211,9 @@ export function importCsv(db, user, text, { ensureCurrency, today }) {
       category: col(r, 'category'),
       payment_method: col(r, 'payment_method'),
       member: col(r, 'member'),
-      status: col(r, 'status').toLowerCase() === 'cancelled' ? 'cancelled' : 'active',
+      status: col(r, 'status').toLowerCase(),
       cancelled_at: col(r, 'status').toLowerCase() === 'cancelled' ? today : null,
+      paused_at: today,
       url: col(r, 'url'),
       notes: col(r, 'notes'),
     };

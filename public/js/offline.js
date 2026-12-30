@@ -13,7 +13,11 @@ const DETAIL = /^\/api\/subscriptions\/(\d+)$/;
 const read = (key) => { try { return localStorage.getItem(key); } catch { return null; } };
 const store = (() => {
   // localStorage is what tells other tabs that the data was deleted, so both are needed.
-  try { localStorage.setItem('tally-data-test', '1'); localStorage.removeItem('tally-data-test'); return 'caches' in window; } catch { return false; }
+  try { localStorage.setItem('tally-data-test', '1'); localStorage.removeItem('tally-data-test');
+    // There's always an epoch, so that removing it is a change too.
+    if (!localStorage.getItem('tally-data-epoch')) localStorage.setItem('tally-data-epoch', 'first');
+    return 'caches' in window;
+  } catch { return false; }
 })();
 
 // Set when a deletion couldn't be recorded: this tab then saves and shows nothing until one can.
@@ -30,7 +34,10 @@ export async function forget() {
   if (!store) return;
   // First, so an answer still on its way (here or in another tab) isn't saved afterwards.
   const mine = `${Date.now()}-${Math.random()}`;
-  try { localStorage.setItem('tally-data-epoch', mine); stopped = null; } catch { stopped = mine; }
+  try { localStorage.setItem('tally-data-epoch', mine); stopped = null; } catch {
+    stopped = mine;
+    try { localStorage.removeItem('tally-data-epoch'); } catch { /* blocked altogether, in every tab */ } // works when full, and other tabs see it
+  }
   try { localStorage.removeItem('tally-data-user'); } catch { /* the data itself still goes */ }
   await caches.delete(NAME).catch(() => {});
   return mine;

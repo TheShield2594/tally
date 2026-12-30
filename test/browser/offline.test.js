@@ -250,6 +250,30 @@ test('an older answer doesn’t replace a newer one', async () => {
   await page.context().close();
 });
 
+test('another tab notices a deletion even when storage is full', async () => {
+  const page = await open('dan');
+  await allSaved(page);
+  const other = await page.context().newPage();
+  await other.goto(app.server.base);
+  await other.locator('main h1').waitFor();
+  await other.waitForTimeout(3000); // its own background requests
+  let arrive;
+  let release;
+  const arrived = new Promise((ok) => { arrive = ok; });
+  const released = new Promise((ok) => { release = ok; });
+  await other.route('**/api/subscriptions', async (r) => { arrive(); await released; await r.continue(); });
+  const answer = other.evaluate(async () => (await (await import('/js/api.js')).api.get('/api/subscriptions')).subscriptions.length);
+  await arrived;
+  await page.evaluate(async () => {
+    Storage.prototype.setItem = () => { throw new DOMException('Full', 'QuotaExceededError'); };
+    await (await import('/js/offline.js')).forget();
+  });
+  release();
+  assert.equal(await answer, 1);
+  assert.deepEqual(await savedUrls(other), []);
+  await page.context().close();
+});
+
 test('storage that stops working doesn’t get in the way of signing in', async () => {
   const page = await open('dan');
   await allSaved(page);

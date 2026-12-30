@@ -8,7 +8,7 @@ const today = () => window.tally.today;
 
 export function openForm(ctx, sub = null) {
   const L = ctx.lists;
-  const s = sub || { currency: ctx.user.main_currency, interval_unit: 'month', interval_count: 1, next_payment: today(), auto_renew: 1, notify: 0, notify_days: 3, color: 'blue' };
+  const s = sub || { currency: ctx.user.main_currency, interval_unit: 'month', interval_count: 1, next_payment: today(), auto_renew: 1, notify: ctx.user.default_notify, reminder_days: ctx.user.default_reminder_days, color: 'blue' };
   const currencyOptions = L.currencies.map((c) => [c.code, c.code]);
   if (!currencyOptions.some(([c]) => c === s.currency)) currencyOptions.push([s.currency, s.currency]);
 
@@ -100,11 +100,12 @@ export function openForm(ctx, sub = null) {
         h('div', { class: 'grid-2' },
           field('Started on', h('input', { name: 'start_date', type: 'date', value: s.start_date || '' })),
           field('Cancel on', h('input', { name: 'cancel_at', type: 'date', value: s.cancel_at || '' }), 'Stops counting it from this date.')),
-        h('div', { class: 'remind' },
+        h('div', { class: 'field remind' },
           h('label', { class: 'check' }, notifyBox, h('span', h('strong', 'Remind me'), h('small', 'Sent through the channels in Settings → Reminders.'))),
           h('div', { class: 'joined small' },
-            h('input', { name: 'notify_days', type: 'number', min: 0, max: 60, value: s.notify_days ?? 3, 'aria-label': 'Days before' }),
-            h('span', { class: 'joined-text' }, 'days before'))),
+            h('input', { id: 'f-remind', name: 'reminder_days', value: s.reminder_days.join(', '), 'aria-label': 'Days before', 'aria-describedby': 'f-remind-hint' }),
+            h('span', { class: 'joined-text' }, 'days before')),
+          h('small', { class: 'hint', id: 'f-remind-hint' }, 'For more than one, separate them with commas: 7, 1')),
         h('div', { class: 'grid-2' },
           field('Website', h('input', { name: 'url', type: 'url', value: s.url || '', placeholder: 'https://' })),
           field('Cancellation page', h('input', { name: 'cancel_url', type: 'url', value: s.cancel_url || '', placeholder: 'https://' }), 'Where to cancel with the provider. Shown in reminders.')),
@@ -219,7 +220,7 @@ export function openDetail(ctx, id) {
           row('Cancels on', s.cancel_at && fmtDate(s.cancel_at)),
           row('Cancelled on', s.cancelled_at && fmtDate(s.cancelled_at)),
           row('Started', s.start_date && fmtDate(s.start_date)),
-          row('Reminder', s.notify ? `${s.notify_days} day${s.notify_days === 1 ? '' : 's'} before` : 'Off'),
+          row('Reminder', s.notify ? `${listDays(s.reminder_days)} before` : 'Off'),
           row('Website', s.url && h('a', { href: s.url, target: '_blank', rel: 'noopener noreferrer' }, new URL(s.url).host)),
           row('To cancel', s.cancel_url && cancelLink(s)),
           row('Paid so far', s.total_paid ? money(s.total_paid, s.currency) : null)),
@@ -235,6 +236,9 @@ export function openDetail(ctx, id) {
     return body;
   }, { className: 'sheet', label: 'Subscription details' });
 }
+
+/** [7, 1] → "7 and 1 days" */
+const listDays = (days) => `${new Intl.ListFormat('en', { type: 'conjunction' }).format(days.map(String))} day${days.length === 1 && days[0] === 1 ? '' : 's'}`;
 
 const cancelLink = (s) => h('a', { href: s.cancel_url, target: '_blank', rel: 'noopener noreferrer' }, 'Cancel with the provider');
 

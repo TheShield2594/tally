@@ -157,7 +157,7 @@ async function reminders(ctx) {
   const draw = async () => {
     const { types, items } = await api.get('/api/channels');
     await drawBrowser(ctx, browserCard);
-    mount(wrap, browserCard, card('Other channels', 'Where else reminders go. Turn reminders on for each subscription in its edit form. Tally checks once an hour.',
+    mount(wrap, browserCard, reminderDefaults(ctx), card('Other channels', 'Where else reminders go. Turn reminders on for each subscription in its edit form.',
       items.length ? h('ul', { class: 'edit-list' }, items.map((c) => h('li',
         icon('bell', 18),
         h('span', { class: 'grow' }, h('strong', c.name), h('small', { class: 'muted' }, ` · ${types[c.type]?.label}${c.enabled ? '' : ' · paused'}`)),
@@ -175,6 +175,36 @@ async function reminders(ctx) {
   };
   await draw();
   return wrap;
+}
+
+/** When reminders go out, what new subscriptions start with, and the budget alert. */
+function reminderDefaults(ctx) {
+  const u = ctx.user;
+  const hours = [['', 'As soon as they’re due'], ...Array.from({ length: 24 }, (_, n) => [n, new Date(2024, 0, 1, n).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })])];
+  const form = h('form', { class: 'form', novalidate: true },
+    h('div', { class: 'grid-2' },
+      field('Send at', select('remind_hour', hours, u.remind_hour), 'In the server’s time zone.'),
+      field('Days before', h('input', { name: 'default_reminder_days', value: u.default_reminder_days.join(', ') }), 'For new subscriptions. Separate several with commas: 7, 1')),
+    h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'default_notify', checked: u.default_notify }),
+      h('span', h('strong', 'Remind me about new subscriptions'), h('small', 'Turns “Remind me” on when you add one. Trials and planned cancellations turn it on either way.'))),
+    h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'budget_alert', checked: u.budget_alert }),
+      h('span', h('strong', 'Tell me when I go over my budget'), h('small', u.budget ? `Sent once when the monthly total passes ${money(u.budget, u.main_currency)}.` : 'Set a monthly budget under General first.'))),
+    h('div', { class: 'form-actions' }, h('button', { class: 'btn btn-primary', type: 'submit' }, 'Save')));
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(form);
+    try {
+      const { user } = await api.put('/api/settings', {
+        remind_hour: fd.get('remind_hour'), default_reminder_days: fd.get('default_reminder_days'), default_notify: fd.has('default_notify'), budget_alert: fd.has('budget_alert'),
+      });
+      ctx.setUser(user);
+      toast('Saved');
+    } catch (err) {
+      if (err.field === 'Reminder days') err.field = 'default_reminder_days';
+      showFormError(form, err);
+    }
+  });
+  return card('When to remind', null, form);
 }
 
 // ---------- this browser's notifications ----------

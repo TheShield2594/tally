@@ -1,6 +1,6 @@
 // Reminder channels and the hourly job that sends reminders.
 import { sendMail } from './smtp.js';
-import { listSubscriptions, rollForward, firstFullPayment } from './domain.js';
+import { listSubscriptions, rollForward, firstFullPayment, monthlyTotal, round2 } from './domain.js';
 import * as D from './dates.js';
 import { plain } from './db.js';
 import { userPushSubscriptions, pushToUser } from './webpush.js';
@@ -147,34 +147,47 @@ function trialLine(s) {
   return `${s.name}: ${s.trial_price > 0 ? '' : 'free '}trial ends ${when(s.trial_days)}${then} (${s.trial_end})`;
 }
 
-/**
- * Work out which reminders are due for a user today. Each subscription gets at
- * most one payment reminder per billing date, one per trial and one per planned
- * cancellation (tracked in last_notified).
- */
+// What was sent is kept in last_notified, separated by spaces: "2026-06-17@7" is the payment on that
+// date, sent 7 days ahead. Trials and planned cancellations look the same after "trial:" and "cancel:";
+// "overdue:2026-06-01" is only ever sent once. Keys from before there could be several reminders have
+// no "@": they stand for the first one.
 const sentKeys = (s) => (s.last_notified || '').split(' ').filter(Boolean);
-const wasSent = (s, key) => sentKeys(s).includes(key);
 
-export function dueReminders(db, userId, today) {
+/** Whether a reminder for `what` should go out with `days` to go. */
+function isDue(s, what, days, leads) {
+  if (days < 0) return false;
+  // Several can be due at once after missed days; the closest one covers the rest.
+  const lead = Math.min(...leads.filter((l) => days <= l));
+  if (!Number.isFinite(lead)) return false;
+  return !sentKeys(s).some((k) => {
+    const [name, at] = k.split('@');
+    return name === what && Number(at ?? Math.max(...leads)) <= lead;
+  });
+}
+
+/**
+ * Work out which reminders are due for a user today. Each one listed for a subscription
+ * (7 days before, 1 day before) goes out once per billing date, trial and planned cancellation.
+ */
+export function dueReminders(db, userId, today, subs = listSubscriptions(db, userId, today)) {
   const items = [];
-  for (const s of listSubscriptions(db, userId, today)) {
+  const add = (s, kind, key, line) => items.push({ id: s.id, cancel_url: s.cancel_url, kind, key, line });
+  for (const s of subs) {
     if (s.status !== 'active' || !s.notify) continue;
-    const key = s.next_payment;
+    const leads = s.reminder_days;
     // Nothing is taken on or after the day a planned cancellation takes effect.
     const willPay = !s.paid && !(s.cancel_at && s.next_payment >= s.cancel_at);
-    if (willPay && s.next_payment && s.days_until >= 0 && s.days_until <= s.notify_days && !wasSent(s, key)) {
-      items.push({ id: s.id, cancel_url: s.cancel_url, kind: 'payment', key, line: `${s.name}: ${money(s.due_price, s.currency)} ${when(s.days_until)} (${s.next_payment})` });
-    } else if (s.flags.includes('overdue') && !wasSent(s, `overdue:${key}`)) {
-      items.push({ id: s.id, cancel_url: s.cancel_url, kind: 'overdue', key: `overdue:${key}`, line: `${s.name}: ${money(s.due_price, s.currency)} was due ${s.next_payment}` });
+    if (willPay && s.next_payment && isDue(s, s.next_payment, s.days_until, leads)) {
+      add(s, 'payment', `${s.next_payment}@${s.days_until}`, `${s.name}: ${money(s.due_price, s.currency)} ${when(s.days_until)} (${s.next_payment})`);
+    } else if (s.flags.includes('overdue') && !sentKeys(s).includes(`overdue:${s.next_payment}`)) {
+      add(s, 'overdue', `overdue:${s.next_payment}`, `${s.name}: ${money(s.due_price, s.currency)} was due ${s.next_payment}`);
     }
-    if (s.trial_end && s.trial_days >= 0 && s.trial_days <= s.notify_days && !wasSent(s, `trial:${s.trial_end}`)) {
-      items.push({ id: s.id, cancel_url: s.cancel_url, kind: 'trial', key: `trial:${s.trial_end}`, line: trialLine(s) });
-    }
+    if (s.trial_end && isDue(s, `trial:${s.trial_end}`, s.trial_days, leads)) add(s, 'trial', `trial:${s.trial_end}@${s.trial_days}`, trialLine(s));
     if (s.cancel_at) {
       // It's marked cancelled on the day itself, so the day before is the last chance to say so.
       const days = D.diffDays(today, s.cancel_at);
-      if (days >= 0 && days <= Math.max(1, s.notify_days) && !wasSent(s, `cancel:${s.cancel_at}`)) {
-        items.push({ id: s.id, cancel_url: s.cancel_url, kind: 'cancellation', key: `cancel:${s.cancel_at}`, line: `${s.name}: planned to end ${when(days)} (${s.cancel_at})` });
+      if (isDue(s, `cancel:${s.cancel_at}`, days, leads.map((l) => Math.max(1, l)))) {
+        add(s, 'cancellation', `cancel:${s.cancel_at}@${days}`, `${s.name}: planned to end ${when(days)} (${s.cancel_at})`);
       }
     }
   }
@@ -183,12 +196,26 @@ export function dueReminders(db, userId, today) {
   return items;
 }
 
-export async function runReminders(db, { today = D.today(), log = console, push = null, skipUser = () => false } = {}) {
-  const users = db.prepare('SELECT id FROM users').all();
+/** An alert when the monthly total has gone over the budget: once, until it's back under. */
+function budgetAlert(db, user, subs) {
+  if (!user.budget_alert || !user.budget) return null;
+  const total = round2(monthlyTotal(subs));
+  if (total <= user.budget) {
+    if (user.budget_alerted) db.prepare('UPDATE users SET budget_alerted = 0 WHERE id = ?').run(user.id);
+    return null;
+  }
+  if (user.budget_alerted) return null;
+  const m = (n) => money(n, user.main_currency);
+  return { id: null, kind: 'budget', line: `Your subscriptions now cost ${m(total)} a month, ${m(round2(total - user.budget))} over your budget of ${m(user.budget)}` };
+}
+
+export async function runReminders(db, { now = new Date(), today = D.today(now), hour = now.getHours(), log = console, push = null, skipUser = () => false } = {}) {
+  const users = db.prepare('SELECT id, main_currency, budget, budget_alert, budget_alerted, remind_hour FROM users').all();
   const get = db.prepare('SELECT last_notified FROM subscriptions WHERE id = ?');
   const set = db.prepare('UPDATE subscriptions SET last_notified = ? WHERE id = ?');
   const mark = (key, sid) => {
-    const keys = sentKeys(get.get(sid) || {}).filter((k) => k !== key);
+    const what = (k) => k.split('@')[0];
+    const keys = sentKeys(get.get(sid) || {}).filter((k) => what(k) !== what(key));
     keys.push(key);
     // Keep the newest payment keys, plus the latest trial and cancellation keys on their own so
     // daily payment reminders can't push them out and repeat those reminders.
@@ -196,14 +223,20 @@ export async function runReminders(db, { today = D.today(), log = console, push 
     const others = keys.filter((k) => !/^(trial|cancel):/.test(k)).slice(-8);
     set.run([...others, ...latest('trial:'), ...latest('cancel:')].join(' '), sid);
   };
-  for (const { id } of users) {
+  for (const user of users) {
+    const { id } = user;
     try {
       if (skipUser(id)) continue;
+      // Any hour from the chosen one on will do, so a missed hour is made up later in the day.
+      if (user.remind_hour != null && hour < user.remind_hour) continue;
       rollForward(db, id, today);
       const channels = userChannels(db, id);
       const browsers = push ? userPushSubscriptions(db, id).length : 0;
       if (!channels.length && !browsers) continue;
-      const items = dueReminders(db, id, today);
+      const subs = listSubscriptions(db, id, today);
+      const items = dueReminders(db, id, today, subs);
+      const overBudget = budgetAlert(db, user, subs);
+      if (overBudget) items.push(overBudget);
       if (!items.length) continue;
       const title = items.length === 1 ? 'Tally: 1 reminder' : `Tally: ${items.length} reminders`;
       const body = items.map((i) => `• ${i.line}`).join('\n');
@@ -211,11 +244,14 @@ export async function runReminders(db, { today = D.today(), log = console, push 
       results.forEach((r, i) => { if (r.status === 'rejected') log.warn(`Reminder via ${channels[i].type} failed: ${r.reason?.message}`); });
       let delivered = results.some((r) => r.status === 'fulfilled');
       if (browsers) {
-        const p = await pushToUser(db, id, { title, body: pushBody(items), url: items.length === 1 ? '/#/subscriptions' : '/#/', tag: `tally-${today}` }, push);
+        const p = await pushToUser(db, id, { title, body: pushBody(items), url: items.length === 1 && !overBudget ? '/#/subscriptions' : '/#/', tag: `tally-${today}` }, push);
         p.failed.forEach((m) => log.warn(`Browser notification failed: ${m}`));
         if (p.sent) delivered = true;
       }
-      if (delivered) for (const i of items) mark(i.key, i.id);
+      if (delivered) {
+        for (const i of items) if (i.key) mark(i.key, i.id);
+        if (overBudget) db.prepare('UPDATE users SET budget_alerted = 1 WHERE id = ?').run(id);
+      }
     } catch (err) {
       log.error(`Reminders for user ${id} failed:`, err);
     }
@@ -240,11 +276,28 @@ export function pushBody(items, max = 1500) {
   return lines.join('\n');
 }
 
-export function startScheduler(db, { intervalMs = 60 * 60000, log = console, ...opts } = {}) {
-  const tick = () => runReminders(db, { log, ...opts }).catch((e) => log.error('Reminder job failed:', e));
+const HOUR = 60 * 60000;
+/** Milliseconds until just after the clock next strikes the hour. */
+export const untilNextHour = (now = new Date()) => HOUR - (now.getMinutes() * 60000 + now.getSeconds() * 1000 + now.getMilliseconds()) + 5000;
+
+/** Checks shortly after starting, then on every hour, so reminders go out at the hour people chose. */
+export function startScheduler(db, { log = console, ...opts } = {}) {
+  let running = false;
+  let timer;
+  const tick = async () => {
+    if (running) return; // a slow channel is still being waited on; two at once could send twice
+    running = true;
+    try {
+      await runReminders(db, { log, ...opts });
+    } catch (e) {
+      log.error('Reminder job failed:', e);
+    } finally {
+      running = false;
+    }
+  };
+  const hourly = () => { timer = setTimeout(() => { tick(); hourly(); }, untilNextHour()); timer.unref(); };
   const first = setTimeout(tick, 15000);
-  const timer = setInterval(tick, intervalMs);
   first.unref();
-  timer.unref();
-  return () => { clearTimeout(first); clearInterval(timer); };
+  hourly();
+  return () => { clearTimeout(first); clearTimeout(timer); };
 }

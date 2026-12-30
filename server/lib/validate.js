@@ -63,4 +63,13 @@ export const unit = (v) => {
   return s;
 };
 
+/** Days before a payment to send reminders: [7, 1], "7, 1" or a single number. Largest first, no repeats. */
+export const reminderDays = (v, field = 'Reminder days') => {
+  const list = Array.isArray(v) ? v : typeof v === 'string' ? v.split(/[\s,;]+/).filter(Boolean) : v == null ? [] : [v];
+  if (!list.length) throw bad(`${field} is required`, { field });
+  const days = [...new Set(list.map((x) => num(x, field, { required: true, min: 0, max: 60, integer: true })))].sort((a, b) => b - a);
+  if (days.length > 5) throw bad(`${field} can list up to 5 reminders`, { field });
+  return days;
+};
+
 export const color = (v) => (COLORS.includes(v) ? v : 'blue');

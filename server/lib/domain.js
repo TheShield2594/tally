@@ -46,6 +46,9 @@ export const cancelUrl = (sub) => (sub.cancel_url ?? getService(sub.service)?.ca
 /** How to store a link: null when it's what the service gives anyway, so corrections to the list reach it; empty when cleared. */
 export const storedCancelUrl = (url, service) => (url === (getService(service)?.cancelUrl ?? null) ? null : url ?? '');
 
+/** How many days ahead to send reminders, largest first. */
+export const reminderDays = (sub) => (sub.reminder_days ? sub.reminder_days.split(',').map(Number) : [sub.notify_days]);
+
 export function monthlyCost(sub, price = sub.price) {
   return price * D.paymentsPerMonth(sub.interval_unit, sub.interval_count);
 }
@@ -129,6 +132,7 @@ export function decorate(db, sub, rates, today) {
   const monthly = recurring ? toMain(monthlyCost(s, s.current_price), s.currency, rates) : 0;
   s.monthly_cost = round2(monthly);
   s.cancel_url = cancelUrl(s);
+  s.reminder_days = reminderDays(s);
   s.yearly_cost = round2(monthly * 12);
   // Unrounded, for totals: summing rounded per-item costs drifts (100/year shows as 99.96).
   Object.defineProperty(s, 'monthly_exact', { value: monthly, enumerable: false });
@@ -170,6 +174,9 @@ export function listSubscriptions(db, userId, today) {
     ORDER BY CASE s.status WHEN 'active' THEN 0 WHEN 'paused' THEN 1 ELSE 2 END, s.next_payment IS NULL, s.next_payment, s.name COLLATE NOCASE`).all(userId);
   return rows.map((r) => decorate(db, r, rates, today));
 }
+
+/** What active subscriptions cost a month, unrounded. */
+export const monthlyTotal = (subs) => subs.filter((s) => s.status === 'active').reduce((a, s) => a + exact(s), 0);
 
 /** What cancelling has saved this calendar year: payments that would have happened but didn't. */
 export function savings(subs, today) {
@@ -223,7 +230,7 @@ export function dashboard(db, user, today) {
   const monthStart = D.startOfMonth(today);
   const monthEnd = D.endOfMonth(today);
 
-  const monthlyTotal = active.reduce((a, s) => a + exact(s), 0);
+  const total = monthlyTotal(subs);
   const paidThisMonth = db.prepare('SELECT amount, currency FROM payments WHERE user_id = ? AND paid_on BETWEEN ? AND ?')
     .all(user.id, monthStart, monthEnd)
     .reduce((a, p) => a + toMain(p.amount, p.currency, rates), 0);
@@ -235,10 +242,10 @@ export function dashboard(db, user, today) {
     today,
     currency: user.main_currency,
     counts: { active: active.length, paused: subs.filter((s) => s.status === 'paused').length, cancelled: subs.filter((s) => s.status === 'cancelled').length },
-    monthly_total: round2(monthlyTotal),
-    yearly_total: round2(monthlyTotal * 12),
+    monthly_total: round2(total),
+    yearly_total: round2(total * 12),
     month: { paid: round2(paidThisMonth), remaining: round2(stillToPay), total: round2(paidThisMonth + stillToPay) },
-    budget: user.budget ? { amount: user.budget, left: round2(user.budget - monthlyTotal), used: monthlyTotal / user.budget } : null,
+    budget: user.budget ? { amount: user.budget, left: round2(user.budget - total), used: total / user.budget } : null,
     upcoming: schedule(subs.filter((s) => !s.flags.includes('overdue')), today, D.addDays(today, 30)).slice(0, 12),
     overdue: overdue.map(pick),
     trials: active.filter((s) => s.trial_end && s.trial_days >= 0 && s.trial_days <= 14).map(pick),
@@ -295,7 +302,7 @@ export function stats(db, user, today) {
 
   return {
     currency: user.main_currency,
-    monthly_total: round2(active.reduce((a, s) => a + exact(s), 0)),
+    monthly_total: round2(monthlyTotal(subs)),
     by_category: group('category_id', 'category_name', 'category_color'),
     by_member: group('member_id', 'member_name'),
     by_payment_method: group('payment_method_id', 'payment_method_name'),

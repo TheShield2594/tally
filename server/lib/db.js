@@ -155,6 +155,15 @@ const MIGRATIONS = [
   `
   ALTER TABLE subscriptions ADD COLUMN cancel_url TEXT;
   `,
+  // reminder_days: "7,1", or null for just notify_days. remind_hour: null sends as soon as a reminder is due.
+  `
+  ALTER TABLE subscriptions ADD COLUMN reminder_days TEXT;
+  ALTER TABLE users ADD COLUMN remind_hour INTEGER;
+  ALTER TABLE users ADD COLUMN default_notify INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE users ADD COLUMN default_reminder_days TEXT NOT NULL DEFAULT '3';
+  ALTER TABLE users ADD COLUMN budget_alert INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE users ADD COLUMN budget_alerted INTEGER NOT NULL DEFAULT 0;
+  `,
 ];
 
 export function openDatabase(file) {

@@ -73,6 +73,7 @@ export function publicUser(u) {
     id: u.id, username: u.username, is_admin: !!u.is_admin, main_currency: u.main_currency,
     budget: u.budget, theme: u.theme, has_api_key: !!u.api_key_hash, has_calendar_feed: !!u.calendar_token,
     two_factor: !!u.totp_enabled,
+    remind_hour: u.remind_hour, default_notify: !!u.default_notify, default_reminder_days: u.default_reminder_days.split(',').map(Number), budget_alert: !!u.budget_alert,
   };
 }
 

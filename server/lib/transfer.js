@@ -3,7 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { transaction, plain } from './db.js';
 import { bad } from './http.js';
 import * as D from './dates.js';
-import { COLORS, cancelUrl, storedCancelUrl } from './domain.js';
+import { COLORS, reminderDays, cancelUrl, storedCancelUrl } from './domain.js';
 import { getService, matchService } from '../../public/js/services.js';
 
 const SUB_FIELDS = ['name', 'price', 'currency', 'interval_unit', 'interval_count', 'next_payment', 'billing_day', 'start_date', 'auto_renew',
@@ -17,6 +17,7 @@ export function exportJson(db, user) {
   const nameOf = (list, id) => list.find((x) => x.id === id)?.name ?? null;
   const subs = all('SELECT * FROM subscriptions WHERE user_id = ? ORDER BY id').map((s) => {
     const out = Object.fromEntries(SUB_FIELDS.map((f) => [f, s[f]]));
+    out.reminder_days = reminderDays(s);
     out.cancel_url = cancelUrl(s);
     out.category = nameOf(cats, s.category_id);
     out.payment_method = nameOf(pms, s.payment_method_id);
@@ -81,6 +82,12 @@ const cleanUrl = (u) => {
 };
 const cleanNum = (n, fallback = 0) => (Number.isFinite(Number(n)) ? Number(n) : fallback);
 
+function cleanReminders(raw) {
+  const day = (n) => Math.max(0, Math.min(60, Math.round(cleanNum(n, 3))));
+  const days = Array.isArray(raw.reminder_days) ? [...new Set(raw.reminder_days.map(day))].sort((a, b) => b - a).slice(0, 5) : [];
+  return days.length ? { notify_days: days[0], reminder_days: days.join(',') } : { notify_days: day(raw.notify_days), reminder_days: null };
+}
+
 export function importJson(db, user, data, { ensureCurrency }) {
   if (!data || data.format !== 'tally' || !Array.isArray(data.subscriptions)) throw bad('That file isn’t a Tally backup');
   return transaction(db, () => {
@@ -125,7 +132,7 @@ export function importJson(db, user, data, { ensureCurrency }) {
         service,
         cancel_url: raw.cancel_url === undefined ? null : storedCancelUrl(cleanUrl(raw.cancel_url), service),
         notify: raw.notify ? 1 : 0,
-        notify_days: Math.max(0, Math.min(60, Math.round(cleanNum(raw.notify_days, 3)))),
+        ...cleanReminders(raw),
         status: ['cancelled', 'paused'].includes(raw.status) ? raw.status : 'active',
         trial_end: cleanDate(raw.trial_end),
         trial_price: cleanDate(raw.trial_end) && raw.trial_price != null ? Math.max(0, cleanNum(raw.trial_price)) : null,

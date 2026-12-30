@@ -269,17 +269,27 @@ export function createApp({
   // Validators report the label people see; the form needs the input name.
   const SUB_FIELD_NAMES = {
     Name: 'name', Price: 'price', Currency: 'currency', 'Billing interval': 'interval_count', 'Next payment': 'next_payment',
-    'Start date': 'start_date', Website: 'url', 'Cancellation page': 'cancel_url', Notes: 'notes', 'Reminder days': 'notify_days', 'Trial end': 'trial_end', 'Trial price': 'trial_price', 'Cancel on': 'cancel_at',
+    'Start date': 'start_date', Website: 'url', 'Cancellation page': 'cancel_url', Notes: 'notes', 'Reminder days': 'reminder_days', 'Trial end': 'trial_end', 'Trial price': 'trial_price', 'Cancel on': 'cancel_at',
   };
-  const readSub = (body, userId, existing) => {
+  const readSub = (body, user, existing) => {
     try {
-      return readSubFields(body, userId, existing);
+      return readSubFields(body, user, existing);
     } catch (err) {
       if (err instanceof HttpError && err.details?.field) err.details.field = SUB_FIELD_NAMES[err.details.field] ?? err.details.field;
       throw err;
     }
   };
-  const readSubFields = (body, userId, existing) => {
+  // `reminder_days` lists them all. `notify_days` is the older field for a single one: sending back
+  // the number that was read leaves the list alone, and any other number replaces it.
+  const readReminders = (body, user, existing) => {
+    let days;
+    if (body.reminder_days !== undefined) days = v.reminderDays(body.reminder_days);
+    else if (body.notify_days != null && body.notify_days !== '' && !(existing && Number(body.notify_days) === existing.notify_days)) days = v.reminderDays(body.notify_days);
+    else days = existing ? domain.reminderDays(existing) : v.reminderDays(user.default_reminder_days);
+    return { notify_days: days[0], reminder_days: days.join(',') };
+  };
+  const readSubFields = (body, user, existing) => {
+    const userId = user.id;
     const s = {
       name: v.str(body.name, 'Name', { required: true, min: 1, max: 120 }),
       price: v.num(body.price, 'Price', { required: true, min: 0, max: 1e9 }),
@@ -297,8 +307,8 @@ export function createApp({
       color: v.color(body.color),
       service: body.service === undefined ? existing?.service ?? null : getService(body.service)?.id ?? null,
       // Trials and planned cancellations are easy to forget, so new ones get a reminder unless it's turned down.
-      notify: (body.notify === undefined ? !existing && !!(body.trial_end || body.cancel_at) : v.bool(body.notify)) ? 1 : 0,
-      notify_days: v.num(body.notify_days ?? 3, 'Reminder days', { min: 0, max: 60, integer: true }) ?? 3,
+      notify: (body.notify === undefined ? !existing && !!(user.default_notify || body.trial_end || body.cancel_at) : v.bool(body.notify)) ? 1 : 0,
+      ...readReminders(body, user, existing),
       trial_end: v.date(body.trial_end, 'Trial end'),
       trial_price: body.trial_price === undefined ? existing?.trial_price ?? null : v.num(body.trial_price, 'Trial price', { min: 0, max: 1e9 }),
       cancel_at: v.date(body.cancel_at, 'Cancel on'),
@@ -325,7 +335,7 @@ export function createApp({
   });
 
   r.post('/api/subscriptions', ({ user, body }) => {
-    const s = readSub(body, user.id);
+    const s = readSub(body, user);
     if (body.status === 'cancelled') {
       s.status = 'cancelled';
       s.cancelled_at = v.date(body.cancelled_at, 'Cancelled on') || today();
@@ -351,7 +361,7 @@ export function createApp({
 
   r.put('/api/subscriptions/:id', ({ user, params, body }) => {
     const existing = getSub(params.id, user.id);
-    const s = readSub(body, user.id, existing);
+    const s = readSub(body, user, existing);
     transaction(db, () => {
       // Until the trial ends nobody has paid the later price, so correcting it isn't a price change.
       if (s.price !== existing.price && !domain.onTrialPrice(s, today())) {
@@ -567,6 +577,12 @@ export function createApp({
     const theme = ['system', 'light', 'dark'].includes(body.theme) ? body.theme : user.theme;
     const budget = body.budget === undefined ? user.budget : v.num(body.budget, 'Budget', { min: 0, max: 1e9 });
     const main = body.main_currency ? v.currencyCode(body.main_currency, 'Main currency') : user.main_currency;
+    const remindHour = body.remind_hour === undefined ? user.remind_hour : v.num(body.remind_hour, 'Send at', { min: 0, max: 23, integer: true });
+    const defaultNotify = body.default_notify === undefined ? user.default_notify : v.bool(body.default_notify) ? 1 : 0;
+    const defaultDays = body.default_reminder_days === undefined ? user.default_reminder_days : v.reminderDays(body.default_reminder_days, 'Reminder days').join(',');
+    const budgetAlert = body.budget_alert === undefined ? user.budget_alert : v.bool(body.budget_alert) ? 1 : 0;
+    // A different budget, or turning the alert back on, is a fresh start.
+    const alerted = budgetAlert && user.budget_alert && (budget || null) === user.budget ? user.budget_alerted : 0;
     transaction(db, () => {
       if (main !== user.main_currency) {
         ensureCurrency(user.id, main);
@@ -575,7 +591,8 @@ export function createApp({
         db.prepare('UPDATE currencies SET rate = rate / ? WHERE user_id = ?').run(pivot, user.id);
         db.prepare('UPDATE currencies SET rate = 1 WHERE user_id = ? AND code = ?').run(user.id, main);
       }
-      db.prepare('UPDATE users SET theme = ?, budget = ?, main_currency = ? WHERE id = ?').run(theme, budget || null, main, user.id);
+      db.prepare(`UPDATE users SET theme = ?, budget = ?, main_currency = ?, remind_hour = ?, default_notify = ?, default_reminder_days = ?,
+        budget_alert = ?, budget_alerted = ? WHERE id = ?`).run(theme, budget || null, main, remindHour, defaultNotify, defaultDays, budgetAlert, alerted, user.id);
     });
     return { user: userOut(plain(db.prepare('SELECT * FROM users WHERE id = ?').get(user.id))) };
   });

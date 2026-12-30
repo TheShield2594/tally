@@ -16,8 +16,11 @@ const store = (() => {
   try { localStorage.setItem('tally-data-test', '1'); localStorage.removeItem('tally-data-test'); return 'caches' in window; } catch { return false; }
 })();
 
+// Set when a deletion couldn't be recorded: this tab then saves and shows nothing until one can.
+let stopped = null;
+
 /** Changes each time the saved data is deleted, in any tab. */
-export const epoch = () => read('tally-data-epoch');
+export const epoch = () => stopped ?? read('tally-data-epoch');
 
 export const canSave = store;
 export const keeps = (url) => KEEP.test(url);
@@ -27,31 +30,41 @@ export async function forget() {
   if (!store) return;
   // First, so an answer still on its way (here or in another tab) isn't saved afterwards.
   const mine = `${Date.now()}-${Math.random()}`;
-  localStorage.setItem('tally-data-epoch', mine);
-  localStorage.removeItem('tally-data-user');
+  try { localStorage.setItem('tally-data-epoch', mine); stopped = null; } catch { stopped = mine; }
+  try { localStorage.removeItem('tally-data-user'); } catch { /* the data itself still goes */ }
   await caches.delete(NAME).catch(() => {});
   return mine;
 }
 
-/** Save an answer. `started` is the epoch from when it was asked for. */
-export async function save(url, user, data, started) {
-  if (!store || !user || !keeps(url) || epoch() !== started) return;
+let queue = Promise.resolve();
+/** Save an answer. `started` is the epoch from when it was asked for, `asked` the time. One at a time, so the newest wins. */
+export function save(url, ...rest) {
+  if (!store || !keeps(url)) return Promise.resolve();
+  queue = queue.then(() => put(url, ...rest));
+  return queue;
+}
+
+async function put(url, user, data, started, asked) {
+  if (!user || stopped || epoch() !== started) return;
   try {
     const owner = read('tally-data-user');
     if (owner && owner !== user) {
       started = await forget();
-      if (epoch() !== started) return; // deleted again meanwhile, by a sign-out in another tab
+      if (stopped || epoch() !== started) return; // deleted again meanwhile, by a sign-out in another tab
     }
     localStorage.setItem('tally-data-user', user);
     const cache = await caches.open(NAME);
-    await cache.put(url, new Response(JSON.stringify({ user, at: Date.now(), data }), { headers: { 'Content-Type': 'application/json' } }));
+    // An answer that was asked for earlier can arrive later. A time in the future only means the clock was changed.
+    const old = await (await cache.match(url))?.json();
+    if (old?.user === user && old.at > asked && old.at <= Date.now()) return;
+    await cache.put(url, new Response(JSON.stringify({ user, at: asked, data }), { headers: { 'Content-Type': 'application/json' } }));
     if (epoch() !== started) await cache.delete(url);
   } catch { /* storage is full or blocked: carry on without it */ }
 }
 
 /** The saved answer, as { data, at }, or null. With `user`, only if it's theirs. */
 export async function saved(url, user) {
-  if (!store) return null;
+  if (!store || stopped) return null;
   const detail = DETAIL.exec(url);
   try {
     if (!await caches.has(NAME)) return null;

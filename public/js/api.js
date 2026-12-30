@@ -46,6 +46,7 @@ async function request(method, url, body, { raw = false, signal } = {}) {
     payload = JSON.stringify(body);
   }
   const started = epoch();
+  const asked = Date.now();
   let res;
   let data;
   let json;
@@ -72,7 +73,7 @@ async function request(method, url, body, { raw = false, signal } = {}) {
     tell('tally:other-user');
     throw new ApiError(401, { error: 'Signed in as someone else' });
   }
-  if (method === 'GET') await save(url, user, data, started);
+  if (method === 'GET') await save(url, user, data, started, asked);
   setOffline(false);
   return data;
 }

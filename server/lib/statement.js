@@ -6,6 +6,8 @@ import { parseCsv } from './transfer.js';
 import { SERVICES, getService } from '../../public/js/services.js';
 
 const MAX_ROWS = 50_000;
+const MAX_COLUMNS = 100;
+const tooWide = (rows) => rows.some((r) => r.length > MAX_COLUMNS);
 
 // ---------- reading the file ----------
 /** Banks still export in older encodings; fall back when it isn't valid UTF-8. */
@@ -30,6 +32,7 @@ function splitRows(text) {
   let best = [',', 0, false];
   for (const sep of [',', ';', '\t', '|']) {
     const rows = parseCsv(head, sep);
+    if (tooWide(rows)) continue;
     const widths = rows.map((r) => r.length);
     const [width, count] = mostCommon(widths.filter((w) => w > 1));
     const score = width ? (count / widths.length) * (width - 1) : 0;
@@ -292,7 +295,7 @@ export function findSubscriptions(payments, { today, subs = [] }) {
       const next = D.firstAfter(cycle.unit === 'week' ? last.date : D.addMonths(last.date, 0, day), D.addDays(today, -1) > last.date ? D.addDays(today, -1) : last.date, cycle.unit, cycle.count, day);
       const s = {
         name: service?.name ?? titleCase(key), service: service?.id ?? null, description: last.description,
-        price: last.amount, currency: last.currency, interval_unit: cycle.unit, interval_count: cycle.count, next_payment: next,
+        price: last.amount, currency: last.currency, interval_unit: cycle.unit, interval_count: cycle.count, next_payment: next, billing_day: day,
         times: run.length, first_seen: run[0].date, last_seen: last.date,
         // The next one should already be in the file, and isn't.
         stopped: D.diffDays(last.date, lastSeen) > cycle.days + cycle.slack + 5,
@@ -310,8 +313,11 @@ export function findSubscriptions(payments, { today, subs = [] }) {
  * left out is guessed. Returns the guesses too, so they can be corrected.
  */
 export function readStatement(buf, { choice = {}, today, currency, subs }) {
-  const { header, rows } = findTable(splitRows(decode(buf)));
-  if (rows.length > MAX_ROWS) throw bad(`That file has more than ${MAX_ROWS.toLocaleString('en')} rows. Export a shorter period; a year is plenty.`);
+  const all = splitRows(decode(buf));
+  // Before anything looks at every cell.
+  if (tooWide(all)) throw bad(`That file has more than ${MAX_COLUMNS} columns, so it doesn’t look like a statement.`);
+  if (all.length > MAX_ROWS) throw bad(`That file has more than ${MAX_ROWS.toLocaleString('en')} rows. Export a shorter period; a year is plenty.`);
+  const { header, rows } = findTable(all);
   const guess = guessColumns(header, rows);
   const width = Math.max(header.length, ...rows.slice(0, 200).map((r) => r.length));
   const column = (key) => {

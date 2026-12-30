@@ -134,6 +134,15 @@ test('reminder settings and the read-only key', async () => {
   await page.context().close();
 });
 
+/** A request held back by a route: `arrived` once it's there, and it goes on after release(). */
+function held() {
+  let arrive;
+  let release;
+  const arrived = new Promise((ok) => { arrive = ok; });
+  const released = new Promise((ok) => { release = ok; });
+  return { arrived, release, wait: () => { arrive(); return released; } };
+}
+
 test('statement: nothing is added twice or from an old reading', async () => {
   const page = await account();
   await app.open(page, 'settings/data');
@@ -146,35 +155,48 @@ test('statement: nothing is added twice or from an old reading', async () => {
   await dialog.getByText('Check how the file is read').click();
 
   // A reading that fails goes back to the one on screen; until then nothing can be added.
-  let release;
-  await page.route('**/api/statement?*', async (r) => { await new Promise((ok) => { release = ok; }); await r.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"No luck"}' }); });
+  const reading = held();
+  await page.route('**/api/statement?*', async (r) => { await reading.wait(); await r.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"No luck"}' }); });
   await dialog.getByLabel('Decimals').selectOption(',');
-  await page.waitForTimeout(100);
+  await reading.arrived;
   assert.equal(await add.isDisabled(), true);
-  release();
+  reading.release();
   await dialog.getByText('No luck').waitFor();
   assert.equal(await dialog.getByLabel('Decimals').inputValue(), '.');
   assert.equal(await add.isDisabled(), false);
 
   // Netflix is added, Spotify fails; ticking another box meanwhile doesn't turn Add back on.
   let posts = 0;
+  const adding = held();
   await page.route('**/api/subscriptions', async (r) => {
     if (r.request().method() !== 'POST') return r.continue();
     posts++;
-    if (posts === 1) { await new Promise((ok) => { release = ok; }); return r.continue(); }
+    if (posts === 1) { await adding.wait(); return r.continue(); }
     return r.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"Try later"}' });
   });
   await add.click();
-  await page.waitForTimeout(100);
+  await adding.arrived;
   await dialog.getByRole('checkbox', { name: /Water Co/ }).check();
   assert.equal(await add.isDisabled(), true);
-  release();
+  adding.release();
   await dialog.getByText('Try later').waitFor();
   await dialog.getByText('Added', { exact: true }).waitFor();
   await page.unroute('**/api/subscriptions');
   await page.keyboard.press('Escape');
   await page.getByText('Added 1 subscription', { exact: true }).waitFor();
   assert.equal((await page.send('GET', '/api/subscriptions')).subscriptions.length, 1);
+  await page.context().close();
+});
+
+test('statement: another plan from a tracked company is counted', async () => {
+  const page = await account();
+  await page.send('POST', '/api/subscriptions', { name: 'Apple', price: 0.99, currency: 'USD', next_payment: '2026-07-02' });
+  await app.open(page, 'settings/data');
+  const chooser = page.waitForEvent('filechooser');
+  await page.getByRole('button', { name: 'Choose a statement (CSV)' }).click();
+  const rows = ['04', '05', '06'].flatMap((m) => [`2026-${m}-02,APPLE.COM/BILL,-0.99`, `2026-${m}-09,APPLE.COM/BILL,-10.99`]);
+  await (await chooser).setFiles({ name: 'bank.csv', mimeType: 'text/csv', buffer: Buffer.from(`Date,Description,Amount\n${rows.join('\n')}\n`) });
+  await page.getByText('1 possible subscription you don’t track yet').waitFor();
   await page.context().close();
 });
 
@@ -193,5 +215,13 @@ test('editing something else leaves an uneven split alone', async () => {
   await form.waitFor({ state: 'detached' });
   const [s] = (await page.send('GET', '/api/subscriptions')).subscriptions;
   assert.deepEqual([s.notes, s.shares.map((x) => x.amount)], ['Shared', [20, 10]]);
+
+  // Choosing "Equally" again is asking for even shares, though the form ends up as it was.
+  await page.getByRole('dialog', { name: 'Subscription details' }).getByRole('button', { name: 'Edit' }).click();
+  await form.getByLabel('Split the cost').selectOption('');
+  await form.getByLabel('Split the cost').selectOption('equal');
+  await form.getByRole('button', { name: 'Save changes' }).click();
+  await form.waitFor({ state: 'detached' });
+  assert.deepEqual((await page.send('GET', '/api/subscriptions')).subscriptions[0].shares.map((x) => x.amount), [15, 15]);
   await page.context().close();
 });

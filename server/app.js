@@ -339,6 +339,9 @@ export function createApp({
     if (s.cancel_at && s.cancel_at < today() && !existing) throw bad('Cancel date is in the past. Add it as cancelled instead.', { field: 'cancel_at' });
     const dateChanged = !existing || existing.next_payment !== s.next_payment || existing.interval_unit !== s.interval_unit;
     s.billing_day = dateChanged ? Number(s.next_payment.slice(8, 10)) : existing.billing_day;
+    // April 30 can be the 31st in a short month, which the date alone doesn't say. One that doesn't fit the date is left over from another.
+    const day = Number(body.billing_day);
+    if (dateChanged && Number.isInteger(day) && day > s.billing_day && day <= 31 && D.addMonths(s.next_payment, 0, day) === s.next_payment) s.billing_day = day;
     // A date typed in the past for an automatic renewal means "it renews on this
     // day each cycle": move it to the next one without inventing payment history.
     if (dateChanged && s.auto_renew && s.interval_unit !== 'once') {

@@ -217,14 +217,47 @@ test('signing in never falls back to the person before', async () => {
 test('a copy read before a sign-out isn’t shown after it', async () => {
   const page = await open('cat');
   await allSaved(page);
+  let arrive;
   let fail;
-  await page.route(/\/api\/subscriptions\/\d+$/, async (r) => { await new Promise((ok) => { fail = ok; }); await r.abort(); });
+  const arrived = new Promise((ok) => { arrive = ok; });
+  const failed = new Promise((ok) => { fail = ok; });
+  await page.route(/\/api\/subscriptions\/\d+$/, async (r) => { arrive(); await failed; await r.abort(); });
   await go(page, 'subscriptions');
   await page.getByRole('button', { name: /Gym of cat/ }).click();
-  await page.waitForTimeout(300);
+  await arrived;
   await page.evaluate(async () => (await import('/js/offline.js')).forget());
   fail();
   await page.getByText('Can’t reach Tally').first().waitFor();
   assert.equal(await page.getByRole('dialog').count(), 0);
+  await page.context().close();
+});
+
+test('an older answer doesn’t replace a newer one', async () => {
+  const page = await open('cat');
+  await allSaved(page);
+  const prices = await page.evaluate(async () => {
+    const { save, saved, epoch } = await import('/js/offline.js');
+    const user = localStorage.getItem('tally-data-user');
+    const now = Date.now();
+    const put = (price, asked) => save('/api/subscriptions', user, { price }, epoch(), asked);
+    const price = async () => (await saved('/api/subscriptions', user)).data.price;
+    await Promise.all([put(50, now), put(30, now - 1000)]);
+    const kept = await price();
+    await put(60, Date.now());
+    return [kept, await price()];
+  });
+  assert.deepEqual(prices, [50, 60]);
+  await page.context().close();
+});
+
+test('storage that stops working doesn’t get in the way of signing in', async () => {
+  const page = await open('dan');
+  await allSaved(page);
+  await page.context().clearCookies();
+  await page.evaluate(() => { Storage.prototype.setItem = () => { throw new DOMException('Full', 'QuotaExceededError'); }; });
+  await go(page, 'subscriptions');
+  await signIn(page, 'eve');
+  await page.getByRole('button', { name: /Gym of eve/ }).waitFor();
+  assert.deepEqual(await savedUrls(page), []);
   await page.context().close();
 });

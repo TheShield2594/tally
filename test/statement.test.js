@@ -167,3 +167,26 @@ test('tracking one plan doesn’t hide another from the same company', () => {
   const r = read(`Date,Description,Amount\n${rows.join('\n')}\n`, { subs });
   assert.deepEqual(r.suggestions.map((s) => [s.price, s.tracked.same_plan]), [[0.99, true], [10.99, false]]);
 });
+
+test('a payment on the 31st stays on the 31st', async () => {
+  const text = 'Date,Description,Amount\n2026-01-31,GYM HALL,-10.00\n2026-02-28,GYM HALL,-10.00\n2026-03-31,GYM HALL,-10.00\n';
+  const srv = await startServer({ today: '2026-04-01' });
+  try {
+    const c = srv.client();
+    await c.post('/api/auth/register', { username: 'alex', password: 'password123' });
+    const [s] = (await c.post('/api/statement', text, { raw: true })).data.suggestions;
+    assert.deepEqual([s.next_payment, s.billing_day], ['2026-04-30', 31]);
+    const body = { name: s.name, price: s.price, currency: s.currency, interval_unit: s.interval_unit, interval_count: s.interval_count, next_payment: s.next_payment };
+    const { data } = await c.post('/api/subscriptions', { ...body, billing_day: s.billing_day });
+    assert.equal((await c.post(`/api/subscriptions/${data.subscription.id}/pay`)).data.subscription.next_payment, '2026-05-31');
+    // One that doesn't fit the date is ignored: it's what an API client sends back after changing only the date.
+    for (const day of [12, 40, 'x']) assert.equal((await c.post('/api/subscriptions', { ...body, billing_day: day })).data.subscription.billing_day, 30);
+    const moved = await c.put(`/api/subscriptions/${data.subscription.id}`, { ...body, next_payment: '2026-05-12', billing_day: 31 });
+    assert.deepEqual([moved.status, moved.data.subscription.billing_day], [200, 12]);
+  } finally { await srv.close(); }
+});
+
+test('a file with far too many columns is turned down', () => {
+  const wide = 'a,'.repeat(20_000);
+  assert.throws(() => read(`Date,Description,Amount,${wide}\n${`2026-06-03,GYM,-5.00,${wide}\n`.repeat(50)}`), /more than 100 columns/);
+});

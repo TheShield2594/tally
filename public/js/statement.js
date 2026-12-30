@@ -84,7 +84,7 @@ export function reviewStatement(ctx, file, first) {
     };
 
     const draw = () => {
-      const fresh = result.suggestions.filter((s) => !s.tracked && !done.has(key(s))).length;
+      const fresh = result.suggestions.filter(canAdd).length;
       status.textContent = `${result.rows} rows read, ${result.payments} of them spending${result.skipped ? `, ${result.skipped} not understood` : ''}. `
         + (fresh ? `${fresh} possible subscription${fresh === 1 ? '' : 's'} you don’t track yet.` : 'No new subscriptions found.');
       drawColumns();
@@ -106,7 +106,7 @@ export function reviewStatement(ctx, file, first) {
       syncAdd();
       try {
         for (const s of chosen()) {
-          await api.post('/api/subscriptions', { name: s.name, service: s.service, price: s.price, currency: s.currency || currency, interval_unit: s.interval_unit, interval_count: s.interval_count, next_payment: s.next_payment });
+          await api.post('/api/subscriptions', { name: s.name, service: s.service, price: s.price, currency: s.currency || currency, interval_unit: s.interval_unit, interval_count: s.interval_count, next_payment: s.next_payment, billing_day: s.billing_day });
           // Marked as it goes, so trying again after an error doesn't add it twice.
           done.add(key(s));
           added++;

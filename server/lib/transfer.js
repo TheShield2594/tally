@@ -7,7 +7,7 @@ import { COLORS } from './domain.js';
 import { getService, matchService } from '../../public/js/services.js';
 
 const SUB_FIELDS = ['name', 'price', 'currency', 'interval_unit', 'interval_count', 'next_payment', 'billing_day', 'start_date', 'auto_renew',
-  'url', 'notes', 'color', 'service', 'notify', 'notify_days', 'status', 'trial_end', 'cancel_at', 'cancelled_at'];
+  'url', 'notes', 'color', 'service', 'notify', 'notify_days', 'status', 'trial_end', 'trial_price', 'cancel_at', 'cancelled_at'];
 
 export function exportJson(db, user) {
   const all = (sql) => db.prepare(sql).all(user.id).map(plain);
@@ -125,6 +125,7 @@ export function importJson(db, user, data, { ensureCurrency }) {
         notify_days: Math.max(0, Math.min(60, Math.round(cleanNum(raw.notify_days, 3)))),
         status: raw.status === 'cancelled' ? 'cancelled' : 'active',
         trial_end: cleanDate(raw.trial_end),
+        trial_price: cleanDate(raw.trial_end) && raw.trial_price != null ? Math.max(0, cleanNum(raw.trial_price)) : null,
         cancel_at: cleanDate(raw.cancel_at),
         cancelled_at: cleanDate(raw.cancelled_at),
         category_id: find.category(raw.category),

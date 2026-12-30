@@ -1,4 +1,4 @@
-import { h, icon, avatar, money, moneyShort, fmtDate, relDays, badge, emptyState, toast, enable } from '../ui.js';
+import { h, icon, avatar, money, moneyShort, fmtDate, relDays, perUnit, badge, emptyState, toast, enable } from '../ui.js';
 import { api } from '../api.js';
 import { openForm, openDetail } from '../subscription.js';
 
@@ -42,7 +42,7 @@ export async function overview(ctx) {
       } }, 'Mark as paid'))),
     ...d.price_ups.map((s) => attnRow(ctx, s, badge('Price went up', 'overdue', 'up'),
       `${money(s.last_price_change.old_price, s.currency)} → ${money(s.last_price_change.new_price, s.currency)} on ${fmtDate(s.last_price_change.changed_on)}`)),
-    ...d.trials.map((s) => attnRow(ctx, s, badge(s.trial_days === 0 ? 'Trial ends today' : `Trial ends ${relDays(s.trial_days)}`, 'info'), `then ${money(s.price, s.currency)}`)),
+    ...d.trials.map((s) => attnRow(ctx, s, badge(s.trial_days === 0 ? 'Trial ends today' : `Trial ends ${relDays(s.trial_days)}`, 'info'), `then ${money(s.price, s.currency)}${perUnit(s.interval_unit, s.interval_count)}`)),
     ...d.cancelling.map((s) => attnRow(ctx, s, badge(`Ends ${fmtDate(s.cancel_at)}`, 'neutral'), 'cancellation planned')),
   ];
 
@@ -105,5 +105,5 @@ function attnRow(ctx, s, b, text, action) {
   return h('li', { class: action && 'row-split' }, h('button', { type: 'button', class: 'row', dataset: { focus: `attn-${s.id}` }, onclick: () => openDetail(ctx, s.id) },
     avatar(s),
     h('span', { class: 'row-main' }, h('span', { class: 'row-title' }, h('span', { class: 'row-name' }, s.name), b), h('span', { class: 'row-meta' }, text)),
-    action ? null : h('span', { class: 'row-amount' }, h('strong', money(s.price, s.currency)))), action);
+    action ? null : h('span', { class: 'row-amount' }, h('strong', money(s.current_price, s.currency)))), action);
 }

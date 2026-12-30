@@ -269,7 +269,7 @@ export function createApp({
   // Validators report the label people see; the form needs the input name.
   const SUB_FIELD_NAMES = {
     Name: 'name', Price: 'price', Currency: 'currency', 'Billing interval': 'interval_count', 'Next payment': 'next_payment',
-    'Start date': 'start_date', Website: 'url', Notes: 'notes', 'Reminder days': 'notify_days', 'Trial end': 'trial_end', 'Cancel on': 'cancel_at',
+    'Start date': 'start_date', Website: 'url', Notes: 'notes', 'Reminder days': 'notify_days', 'Trial end': 'trial_end', 'Trial price': 'trial_price', 'Cancel on': 'cancel_at',
   };
   const readSub = (body, userId, existing) => {
     try {
@@ -300,8 +300,10 @@ export function createApp({
       notify: (body.notify === undefined ? !existing && !!(body.trial_end || body.cancel_at) : v.bool(body.notify)) ? 1 : 0,
       notify_days: v.num(body.notify_days ?? 3, 'Reminder days', { min: 0, max: 60, integer: true }) ?? 3,
       trial_end: v.date(body.trial_end, 'Trial end'),
+      trial_price: body.trial_price === undefined ? existing?.trial_price ?? null : v.num(body.trial_price, 'Trial price', { min: 0, max: 1e9 }),
       cancel_at: v.date(body.cancel_at, 'Cancel on'),
     };
+    if (!s.trial_end) s.trial_price = null;
     if (s.cancel_at && s.cancel_at < today() && !existing) throw bad('Cancel date is in the past. Add it as cancelled instead.', { field: 'cancel_at' });
     const dateChanged = !existing || existing.next_payment !== s.next_payment || existing.interval_unit !== s.interval_unit;
     s.billing_day = dateChanged ? Number(s.next_payment.slice(8, 10)) : existing.billing_day;
@@ -350,7 +352,8 @@ export function createApp({
     const existing = getSub(params.id, user.id);
     const s = readSub(body, user.id, existing);
     transaction(db, () => {
-      if (s.price !== existing.price) {
+      // Until the trial ends nobody has paid the later price, so correcting it isn't a price change.
+      if (s.price !== existing.price && !domain.onTrialPrice(s, today())) {
         db.prepare('INSERT INTO price_changes (subscription_id, old_price, new_price, changed_on) VALUES (?, ?, ?, ?)').run(existing.id, existing.price, s.price, today());
       }
       const cols = Object.keys(s);

@@ -29,7 +29,7 @@ export async function insights(ctx) {
         h('header', { class: 'card-head' }, h('h2', 'Most expensive')),
         h('ul', { class: 'list' }, d.top.map((s) => h('li', null, h('button', { type: 'button', class: 'row', onclick: () => openDetail(ctx, s.id) },
           avatar(s), h('span', { class: 'row-main' }, h('span', { class: 'row-name' }, s.name)),
-          h('span', { class: 'row-amount' }, h('strong', money(s.price, s.currency))))))))),
+          h('span', { class: 'row-amount' }, h('strong', money(s.current_price, s.currency))))))))),
     h('div', { class: 'two-col' },
       breakdown('By person', d.by_member, cur, 'Me'),
       breakdown('By payment method', d.by_payment_method, cur, 'Not set')));

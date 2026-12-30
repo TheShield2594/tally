@@ -1,6 +1,6 @@
 // Reminder channels and the hourly job that sends reminders.
 import { sendMail } from './smtp.js';
-import { listSubscriptions, rollForward } from './domain.js';
+import { listSubscriptions, rollForward, firstFullPayment } from './domain.js';
 import * as D from './dates.js';
 import { plain } from './db.js';
 import { userPushSubscriptions, pushToUser } from './webpush.js';
@@ -135,6 +135,18 @@ function when(days) {
   return `in ${days} days`;
 }
 
+const EVERY = { day: ['a day', 'days'], week: ['a week', 'weeks'], month: ['a month', 'months'], year: ['a year', 'years'] };
+function every(unit, count) {
+  if (!EVERY[unit]) return '';
+  return count === 1 ? ` ${EVERY[unit][0]}` : ` every ${count} ${EVERY[unit][1]}`;
+}
+
+/** "free trial ends in 3 days, then $15.49 a month (2026-06-18)" */
+function trialLine(s) {
+  const then = s.price > 0 && firstFullPayment(s) ? `, then ${money(s.price, s.currency)}${every(s.interval_unit, s.interval_count)}` : '';
+  return `${s.name}: ${s.trial_price > 0 ? '' : 'free '}trial ends ${when(s.trial_days)}${then} (${s.trial_end})`;
+}
+
 /**
  * Work out which reminders are due for a user today. Each subscription gets at
  * most one payment reminder per billing date, one per trial and one per planned
@@ -151,12 +163,12 @@ export function dueReminders(db, userId, today) {
     // Nothing is taken on or after the day a planned cancellation takes effect.
     const willPay = !s.paid && !(s.cancel_at && s.next_payment >= s.cancel_at);
     if (willPay && s.next_payment && s.days_until >= 0 && s.days_until <= s.notify_days && !wasSent(s, key)) {
-      items.push({ id: s.id, kind: 'payment', key, line: `${s.name}: ${money(s.price, s.currency)} ${when(s.days_until)} (${s.next_payment})` });
+      items.push({ id: s.id, kind: 'payment', key, line: `${s.name}: ${money(s.due_price, s.currency)} ${when(s.days_until)} (${s.next_payment})` });
     } else if (s.flags.includes('overdue') && !wasSent(s, `overdue:${key}`)) {
-      items.push({ id: s.id, kind: 'overdue', key: `overdue:${key}`, line: `${s.name}: ${money(s.price, s.currency)} was due ${s.next_payment}` });
+      items.push({ id: s.id, kind: 'overdue', key: `overdue:${key}`, line: `${s.name}: ${money(s.due_price, s.currency)} was due ${s.next_payment}` });
     }
     if (s.trial_end && s.trial_days >= 0 && s.trial_days <= s.notify_days && !wasSent(s, `trial:${s.trial_end}`)) {
-      items.push({ id: s.id, kind: 'trial', key: `trial:${s.trial_end}`, line: `${s.name}: free trial ends ${when(s.trial_days)} (${s.trial_end})` });
+      items.push({ id: s.id, kind: 'trial', key: `trial:${s.trial_end}`, line: trialLine(s) });
     }
     if (s.cancel_at) {
       // It's marked cancelled on the day itself, so the day before is the last chance to say so.

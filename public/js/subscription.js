@@ -48,6 +48,14 @@ export function openForm(ctx, sub = null) {
       });
     };
 
+    // A trial that's just been entered is usually free. One that was saved without a price of its own stays that way.
+    const trialInput = h('input', { name: 'trial_price', type: 'number', step: '0.01', min: 0, value: s.trial_price ?? '', inputmode: 'decimal', placeholder: 'Same as the price' });
+    const trialPrice = field('Price during the trial', trialInput, 'Counted until the trial ends; the price above applies after that. 0 if it’s free.');
+    const syncTrial = () => {
+      trialInput.disabled = !form.elements.trial_end.value;
+      if (!s.trial_end && !touched.has('trial_price')) trialInput.value = trialInput.disabled ? '' : 0;
+    };
+
     let removeLogo = false;
     const logoField = field('Logo', logoInput, 'PNG, JPEG, WebP or GIF, up to 1 MB. Without one, the service’s logo or the first letter is used.');
     const removeBtn = h('button', { type: 'button', class: 'btn btn-ghost btn-small', onclick: () => {
@@ -85,8 +93,8 @@ export function openForm(ctx, sub = null) {
       h('details', { class: 'more', open: !!(sub && (sub.url || sub.notes || sub.trial_end || sub.notify || sub.cancel_at)) },
         h('summary', 'More options'),
         h('div', { class: 'grid-2' },
-          field('Website', h('input', { name: 'url', type: 'url', value: s.url || '', placeholder: 'https://' })),
-          field('Free trial ends', h('input', { name: 'trial_end', type: 'date', value: s.trial_end || '' }))),
+          field('Trial ends', h('input', { name: 'trial_end', type: 'date', value: s.trial_end || '' })),
+          trialPrice),
         h('div', { class: 'grid-2' },
           field('Started on', h('input', { name: 'start_date', type: 'date', value: s.start_date || '' })),
           field('Cancel on', h('input', { name: 'cancel_at', type: 'date', value: s.cancel_at || '' }), 'Stops counting it from this date.')),
@@ -95,6 +103,7 @@ export function openForm(ctx, sub = null) {
           h('div', { class: 'joined small' },
             h('input', { name: 'notify_days', type: 'number', min: 0, max: 60, value: s.notify_days ?? 3, 'aria-label': 'Days before' }),
             h('span', { class: 'joined-text' }, 'days before'))),
+        field('Website', h('input', { name: 'url', type: 'url', value: s.url || '', placeholder: 'https://' })),
         field('Notes', h('textarea', { name: 'notes', rows: 3, maxlength: 5000 }, s.notes || '')),
         h('div', { class: 'field' }, h('span', { class: 'label' }, 'Color'), colorPicker('color', s.color)),
         logoField),
@@ -103,11 +112,13 @@ export function openForm(ctx, sub = null) {
         h('button', { type: 'submit', class: 'btn btn-primary' }, sub ? 'Save changes' : 'Add subscription')));
     sync();
     syncLogo();
+    syncTrial();
     form.addEventListener('change', (e) => {
       touched.add(e.target.name);
       if (e.target.name === 'color') picker.setColor(e.target.value);
     });
     for (const name of ['trial_end', 'cancel_at']) form.elements[name].addEventListener('input', syncReminder);
+    form.elements.trial_end.addEventListener('input', syncTrial);
 
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -183,15 +194,16 @@ export function openDetail(ctx, id) {
           h('div', { class: 'sheet-title' }, h('h2', s.name), h('div', { class: 'badges' }, subBadges(s))),
           h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Close', onclick: () => close() }, icon('x'))),
         h('div', { class: 'sheet-price' },
-          h('span', { class: 'big' }, money(s.price, s.currency)), h('span', { class: 'muted' }, perUnit(s.interval_unit, s.interval_count) || ' once'),
-          s.currency !== cur && s.interval_unit !== 'once' ? h('div', { class: 'muted small' }, `≈ ${money(s.monthly_cost, cur)} a month`) : null),
+          h('span', { class: 'big' }, money(s.current_price, s.currency)), h('span', { class: 'muted' }, perUnit(s.interval_unit, s.interval_count) || ' once'),
+          s.currency !== cur && s.interval_unit !== 'once' ? h('div', { class: 'muted small' }, `≈ ${money(s.monthly_cost, cur)} a month`) : null,
+          s.full_price_from ? h('div', { class: 'muted small' }, `then ${money(s.price, s.currency)}${perUnit(s.interval_unit, s.interval_count)} from ${fmtDate(s.full_price_from)}`) : null),
         h('div', { class: 'actions-row' }, actions),
         h('dl', { class: 'kvs' },
           row(s.interval_unit === 'once' ? 'Bought' : s.status === 'active' ? 'Next payment' : 'Was due', s.next_payment ? `${fmtDate(s.next_payment, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' })}${s.status === 'active' ? ` · ${relDays(s.days_until)}` : ''}` : null),
           row('Billing', `${cycleLabel(s.interval_unit, s.interval_count)} · ${s.auto_renew ? 'renews automatically' : 'paid by hand'}`),
           s.interval_unit !== 'once' ? row('Per month / year', `${money(s.monthly_cost, cur)} / ${money(s.yearly_cost, cur)}`) : null,
           row('Category', s.category_name), row('Paid with', s.payment_method_name), row('Paid by', s.member_name),
-          row('Free trial ends', s.trial_end && fmtDate(s.trial_end)),
+          row(s.trial_price > 0 ? 'Trial ends' : 'Free trial ends', s.trial_end && fmtDate(s.trial_end)),
           row('Cancels on', s.cancel_at && fmtDate(s.cancel_at)),
           row('Cancelled on', s.cancelled_at && fmtDate(s.cancelled_at)),
           row('Started', s.start_date && fmtDate(s.start_date)),
@@ -242,14 +254,14 @@ export function cancelDialog(s) {
 /** One row in a list of subscriptions: logo, name, badges, price. */
 export function subRow(ctx, s, { onOpen } = {}) {
   const cur = ctx.user.main_currency;
-  const meta = [cycleLabel(s.interval_unit, s.interval_count), s.category_name, s.status === 'active' && s.next_payment ? `next ${fmtDate(s.next_payment)}` : null].filter(Boolean).join(' · ');
+  const meta = [cycleLabel(s.interval_unit, s.interval_count), s.category_name, s.status === 'active' && s.next_payment ? `next ${fmtDate(s.next_payment)}` : null, s.full_price_from && `then ${money(s.price, s.currency)}`].filter(Boolean).join(' · ');
   return h('li', null, h('button', { type: 'button', class: ['row', s.status !== 'active' && 'row-dim'], dataset: { focus: `sub-${s.id}` }, onclick: () => (onOpen ? onOpen(s) : openDetail(ctx, s.id)) },
     avatar(s),
     h('span', { class: 'row-main' },
       h('span', { class: 'row-title' }, h('span', { class: 'row-name' }, s.name), h('span', { class: 'badges' }, subBadges(s))),
       h('span', { class: 'row-meta' }, meta)),
     h('span', { class: 'row-amount' },
-      h('strong', money(s.price, s.currency)),
+      h('strong', money(s.current_price, s.currency)),
       s.interval_unit === 'once' ? h('small', 'one-time')
         : s.currency !== cur || s.interval_unit !== 'month' || s.interval_count !== 1 ? h('small', `${money(s.monthly_cost, cur)}/mo`) : null)));
 }

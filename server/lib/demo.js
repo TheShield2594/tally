@@ -10,7 +10,7 @@ const SUBSCRIPTIONS = [
   ['Streaming plan', 15.49, 'USD', 'month', 1, 3, 'Entertainment', 'blue', { notify: 1, payment: 'Credit card' }],
   ['Music', 10.99, 'USD', 'month', 1, 9, 'Music', 'rose', { payment: 'PayPal', member: 'Sam' }],
   ['Cloud storage', 11.99, 'USD', 'month', 1, 12, 'Cloud & storage', 'lavender', { payment: 'Credit card', priceUpDaysAgo: 6, oldPrice: 9.99 }],
-  ['Newspaper', 8, 'EUR', 'month', 1, 19, 'News & reading', 'peach', { payment: 'Bank transfer', trialInDays: 5 }],
+  ['Newspaper', 8, 'EUR', 'month', 1, 19, 'News & reading', 'peach', { payment: 'Bank transfer', trialInDays: 5, trialPrice: 0, historyMonths: 0 }],
   ['Fitness app', 12.99, 'USD', 'month', 1, 21, 'Health & fitness', 'mint', { payment: 'Credit card', historyMonths: 7 }],
   ['Phone plan', 25, 'USD', 'month', 1, -5, 'Utilities', 'gray', { payment: 'Bank transfer', manual: true }],
   ['Design tools', 59.99, 'USD', 'year', 1, 83, 'Software', 'mint', { payment: 'Debit card' }],
@@ -40,6 +40,7 @@ export function seedDemo(db, { today, createUser }) {
     const insert = db.prepare(`INSERT INTO subscriptions (user_id, name, price, currency, interval_unit, interval_count, next_payment, billing_day,
       auto_renew, category_id, payment_method_id, member_id, color, notify, notify_days, status, trial_end, cancel_at, cancelled_at, url, notes, start_date)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 3, ?, ?, ?, ?, ?, ?, ?)`);
+    const set = (id, col, value) => db.prepare(`UPDATE subscriptions SET ${col} = ? WHERE id = ?`).run(value, id);
     const pay = db.prepare('INSERT INTO payments (subscription_id, user_id, paid_on, amount, currency) VALUES (?, ?, ?, ?, ?)');
 
     for (const [name, price, currency, unit, count, days, category, color, x] of SUBSCRIPTIONS) {
@@ -51,6 +52,7 @@ export function seedDemo(db, { today, createUser }) {
         x.notify ? 1 : 0, 'active', x.trialInDays ? D.addDays(today, x.trialInDays) : null, x.cancelInDays ? D.addDays(today, x.cancelInDays) : null,
         null, null, name === 'Streaming plan' ? 'Family plan, shared with Sam.' : null, started);
       const subId = Number(lastInsertRowid);
+      if (x.trialPrice != null) set(subId, 'trial_price', x.trialPrice);
 
       // Payment history up to today.
       if (unit === 'once') {
@@ -58,7 +60,7 @@ export function seedDemo(db, { today, createUser }) {
       } else {
         let d = D.prevCycle(next, unit, count, +next.slice(8, 10));
         for (let i = 0; d >= started && i < 24; i++, d = D.prevCycle(d, unit, count, +next.slice(8, 10))) {
-          if (d < today) pay.run(subId, userId, d, x.oldPrice && d < D.addDays(today, -x.priceUpDaysAgo) ? x.oldPrice : price, currency);
+          if (d < today) pay.run(subId, userId, d, x.oldPrice && d < D.addDays(today, -x.priceUpDaysAgo) ? x.oldPrice : x.trialPrice ?? price, currency);
         }
       }
       if (x.oldPrice) {

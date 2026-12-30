@@ -143,6 +143,10 @@ const MIGRATIONS = [
   `
   ALTER TABLE subscriptions ADD COLUMN service TEXT;
   `,
+  // What a trial costs until trial_end; "price" is what it becomes. Null: the trial has no price of its own.
+  `
+  ALTER TABLE subscriptions ADD COLUMN trial_price REAL;
+  `,
 ];
 
 export function openDatabase(file) {

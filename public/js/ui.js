@@ -88,6 +88,7 @@ const ICONS = {
   plus: 'M12 5v14M5 12h14',
   x: 'M6 6l12 12M18 6 6 18',
   check: 'M5 12.5l4.5 4.5L19 7',
+  pause: 'M9 5v14M15 5v14',
   search: 'M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM20 20l-4-4',
   left: 'M15 6l-6 6 6 6',
   right: 'M9 6l6 6-6 6',
@@ -169,7 +170,7 @@ export function avatar(sub, size = 'md') {
   const letter = (sub.name || '?').trim().charAt(0).toUpperCase();
   const src = sub.logo ? `/logos/${sub.logo}` : getService(sub.service)?.logo ? `/services/${sub.service}.svg` : null;
   return h('span', { class: ['avatar', `avatar-${size}`, `tint-${sub.color || 'blue'}`], 'aria-hidden': 'true' },
-    src ? h('img', { src, alt: '', loading: 'lazy' }) : letter);
+    src ? h('img', { src, alt: '', loading: 'lazy', onerror: (e) => e.currentTarget.replaceWith(letter) }) : letter);
 }
 
 export function badge(text, kind = 'neutral', iconName) {
@@ -183,6 +184,7 @@ export function subBadges(s) {
   if (s.flags.includes('price_up')) out.push(badge('Price went up', 'overdue', 'up'));
   if (s.flags.includes('trial')) out.push(badge(s.trial_days === 0 ? 'Trial ends today' : `Trial · ${s.trial_days}d left`, 'info'));
   if (s.flags.includes('cancelling')) out.push(badge(`Ends ${fmtDate(s.cancel_at)}`, 'neutral'));
+  if (s.flags.includes('paused')) out.push(badge(s.resume_at ? `Paused until ${fmtDate(s.resume_at)}` : 'Paused', 'neutral', 'pause'));
   if (s.flags.includes('cancelled')) out.push(badge('Cancelled', 'neutral'));
   return out;
 }

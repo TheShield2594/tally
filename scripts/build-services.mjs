@@ -206,6 +206,40 @@ const SERVICES = [
   ['Vodafone', 'vodafone.com', U, 'vodafone', 'phone'],
 ];
 
+// Where to cancel, on the provider's own site: the page that does it, or their article on how.
+// Open a link and see that it's the right page before listing it; a wrong one is worse than none.
+const CANCEL_PAGES = {
+  'Netflix': 'https://www.netflix.com/cancelplan',
+  'Spotify': 'https://www.spotify.com/account/subscription/manage/',
+  'YouTube Premium': 'https://www.youtube.com/paid_memberships',
+  'Disney+': 'https://help.disneyplus.com/article/disneyplus-cancel',
+  'iCloud+': 'https://support.apple.com/108318',
+  'ChatGPT': 'https://help.openai.com/en/articles/7232927-canceling-your-chatgpt-subscription',
+  'Microsoft 365': 'https://support.microsoft.com/en-us/accounts-billing/subscriptions/cancel-a-microsoft-365-subscription',
+  'Apple TV': 'https://support.apple.com/118398',
+  'Apple Music': 'https://support.apple.com/118399',
+  'HBO Max': 'https://hbomax.com/subscription',
+  'Hulu': 'https://www.hulu.com/account',
+  'Peacock': 'https://www.peacocktv.com/account/plans',
+  'Audible': 'https://www.audible.com/help/article/cancel-membership',
+  'PlayStation Plus': 'https://www.playstation.com/en-us/support/store/cancel-ps-store-subscription/',
+  'Nintendo Switch Online': 'https://en-americas-support.nintendo.com/app/answers/detail/a_id/41196',
+  '1Password': 'https://support.1password.com/manage-subscription/',
+  'Adobe Creative Cloud': 'https://helpx.adobe.com/account/individual/subscriptions-and-plans/renewals-and-cancellations/cancel-adobe-subscription.html',
+  'Claude': 'https://support.claude.com/en/articles/8325617-cancel-your-pro-max-or-ultra-subscription',
+  'Dropbox': 'https://help.dropbox.com/plans/downgrade-dropbox-individual-plans',
+  'Google One': 'https://support.google.com/googleone/answer/9056360',
+  'Notion': 'https://www.notion.com/help/upgrade-or-downgrade-your-plan',
+  'LinkedIn Premium': 'https://www.linkedin.com/help/linkedin/answer/a545578',
+  'NordVPN': 'https://support.nordvpn.com/hc/en-us/articles/19556844985489-How-to-cancel-auto-renewal-for-your-NordVPN-subscription',
+  'The New York Times': 'https://www.nytimes.com/account/cancel',
+  'Strava': 'https://www.strava.com/account',
+  'HelloFresh': 'https://www.hellofresh.com/about/how-to-cancel-hellofresh-subscription',
+  'DashPass': 'https://help.doordash.com/en-us/consumers/article/how-do-i-cancel-my-dashpass-subscription',
+  'GitHub': 'https://docs.github.com/en/billing/how-tos/manage-plan-and-licenses/downgrade-plan',
+  'Grammarly': 'https://account.grammarly.com/subscription',
+};
+
 const COLORS = ['blue', 'lavender', 'mint', 'gray', 'peach', 'rose'];
 const pkg = process.argv[2];
 if (!pkg) throw new Error('Pass the folder of an unpacked simple-icons package');
@@ -251,15 +285,17 @@ const rows = SERVICES.map(([name, site, category, iconOrColor, also = '']) => {
     fs.writeFileSync(path.join(out, `${id}.svg`), `<svg xmlns="http://www.w3.org/2000/svg" viewBox="-9 -9 42 42"><path fill="#${icon.hex}" d="M-9-9h42v42H-9z"/><path fill="${ink}" d="${d}"/></svg>\n`);
     color = tint(icon.hex);
   }
-  return `  ${JSON.stringify([id, name, `https://${site}`, category, color, hasLogo ? 1 : 0, also])},`;
+  const cancel = CANCEL_PAGES[name];
+  return `  ${JSON.stringify([id, name, `https://${site}`, category, color, hasLogo ? 1 : 0, also, ...(cancel ? [cancel] : [])])},`;
 });
+for (const name of Object.keys(CANCEL_PAGES)) if (!SERVICES.some(([n]) => n === name)) throw new Error(`Cancellation page for ${name}, which isn't in the list`);
 
 fs.writeFileSync(path.join(root, 'js/services.js'), `// Made by scripts/build-services.mjs from Simple Icons ${version}. Edit the list there, not here.
 // Used by the browser (the picker) and the server (checking ids, matching imports).
 
 export const SERVICES = [
 ${rows.join('\n')}
-].map(([id, name, url, category, color, logo, also]) => ({ id, name, url, category, color, logo: !!logo, also }));
+].map(([id, name, url, category, color, logo, also, cancelUrl = null]) => ({ id, name, url, category, color, logo: !!logo, also, cancelUrl }));
 
 const byId = new Map(SERVICES.map((s) => [s.id, s]));
 export const getService = (id) => byId.get(id) || null;

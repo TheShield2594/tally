@@ -3,11 +3,12 @@ import { DatabaseSync } from 'node:sqlite';
 import { transaction, plain } from './db.js';
 import { bad } from './http.js';
 import * as D from './dates.js';
-import { COLORS } from './domain.js';
+import { COLORS, reminderDays, cancelUrl, storedCancelUrl } from './domain.js';
+import { divide, loadShares, saveShares } from './shares.js';
 import { getService, matchService } from '../../public/js/services.js';
 
 const SUB_FIELDS = ['name', 'price', 'currency', 'interval_unit', 'interval_count', 'next_payment', 'billing_day', 'start_date', 'auto_renew',
-  'url', 'notes', 'color', 'service', 'notify', 'notify_days', 'status', 'trial_end', 'cancel_at', 'cancelled_at'];
+  'url', 'notes', 'color', 'service', 'notify', 'notify_days', 'status', 'trial_end', 'trial_price', 'cancel_at', 'cancelled_at', 'paused_at', 'resume_at'];
 
 export function exportJson(db, user) {
   const all = (sql) => db.prepare(sql).all(user.id).map(plain);
@@ -15,11 +16,20 @@ export function exportJson(db, user) {
   const pms = all('SELECT id, name FROM payment_methods WHERE user_id = ? ORDER BY sort');
   const mems = all('SELECT id, name FROM members WHERE user_id = ? ORDER BY sort');
   const nameOf = (list, id) => list.find((x) => x.id === id)?.name ?? null;
+  const shares = loadShares(db, user.id);
   const subs = all('SELECT * FROM subscriptions WHERE user_id = ? ORDER BY id').map((s) => {
     const out = Object.fromEntries(SUB_FIELDS.map((f) => [f, s[f]]));
+    out.reminder_days = reminderDays(s);
+    out.cancel_url = cancelUrl(s);
     out.category = nameOf(cats, s.category_id);
     out.payment_method = nameOf(pms, s.payment_method_id);
     out.member = nameOf(mems, s.member_id);
+    const people = shares.get(s.id) ?? [];
+    if (people.length > 1) {
+      const amounts = divide(s.price, people.map((p) => p.weight), s.currency);
+      out.split = s.split;
+      out.shares = people.map((p, i) => ({ member: p.name, amount: amounts[i], weight: p.weight }));
+    }
     out.payments = db.prepare('SELECT paid_on, amount, currency FROM payments WHERE subscription_id = ? ORDER BY paid_on').all(s.id).map(plain);
     out.price_changes = db.prepare('SELECT old_price, new_price, changed_on FROM price_changes WHERE subscription_id = ? ORDER BY changed_on').all(s.id).map(plain);
     return out;
@@ -80,6 +90,12 @@ const cleanUrl = (u) => {
 };
 const cleanNum = (n, fallback = 0) => (Number.isFinite(Number(n)) ? Number(n) : fallback);
 
+function cleanReminders(raw) {
+  const day = (n) => Math.max(0, Math.min(60, Math.round(cleanNum(n, 3))));
+  const days = Array.isArray(raw.reminder_days) ? [...new Set(raw.reminder_days.map(day))].sort((a, b) => b - a).slice(0, 5) : [];
+  return days.length ? { notify_days: days[0], reminder_days: days.join(',') } : { notify_days: day(raw.notify_days), reminder_days: null };
+}
+
 export function importJson(db, user, data, { ensureCurrency }) {
   if (!data || data.format !== 'tally' || !Array.isArray(data.subscriptions)) throw bad('That file isn’t a Tally backup');
   return transaction(db, () => {
@@ -106,6 +122,8 @@ export function importJson(db, user, data, { ensureCurrency }) {
       const currency = cleanCode(raw.currency, user.main_currency);
       ensureCurrency(user.id, currency);
       const next = cleanDate(raw.next_payment) || D.today();
+      // Files from elsewhere (and older backups) don't name a service, so go by the subscription's name.
+      const service = (raw.service === undefined ? matchService(raw.name) : getService(raw.service))?.id ?? null;
       const id = insertSub(db, user.id, {
         name: raw.name.trim().slice(0, 120),
         price: Math.max(0, cleanNum(raw.price)),
@@ -119,18 +137,30 @@ export function importJson(db, user, data, { ensureCurrency }) {
         url: cleanUrl(raw.url),
         notes: typeof raw.notes === 'string' ? raw.notes.slice(0, 5000) : null,
         color: COLORS.includes(raw.color) ? raw.color : 'blue',
-        // Files from elsewhere (and older backups) don't name a service, so go by the subscription's name.
-        service: (raw.service === undefined ? matchService(raw.name) : getService(raw.service))?.id ?? null,
+        service,
+        cancel_url: raw.cancel_url === undefined ? null : storedCancelUrl(cleanUrl(raw.cancel_url), service),
         notify: raw.notify ? 1 : 0,
-        notify_days: Math.max(0, Math.min(60, Math.round(cleanNum(raw.notify_days, 3)))),
-        status: raw.status === 'cancelled' ? 'cancelled' : 'active',
+        ...cleanReminders(raw),
+        status: ['cancelled', 'paused'].includes(raw.status) ? raw.status : 'active',
         trial_end: cleanDate(raw.trial_end),
+        trial_price: cleanDate(raw.trial_end) && raw.trial_price != null ? Math.max(0, cleanNum(raw.trial_price)) : null,
         cancel_at: cleanDate(raw.cancel_at),
         cancelled_at: cleanDate(raw.cancelled_at),
+        paused_at: raw.status === 'paused' ? cleanDate(raw.paused_at) : null,
+        resume_at: raw.status === 'paused' ? cleanDate(raw.resume_at) : null,
         category_id: find.category(raw.category),
         payment_method_id: find.paymentMethod(raw.payment_method),
         member_id: find.member(raw.member),
       });
+      if (Array.isArray(raw.shares)) {
+        const equal = raw.split === 'equal';
+        // The weight says more than the amount: after someone was removed, "equal" shares needn't be.
+        const people = raw.shares.filter(Boolean).map((x) => ({ member_id: find.member(x.member), weight: x.weight != null ? Math.max(0, cleanNum(x.weight)) : equal ? 1 : Math.max(0, cleanNum(x.amount)) }));
+        if (new Set(people.map((p) => p.member_id)).size > 1) {
+          saveShares(db, id, people);
+          db.prepare('UPDATE subscriptions SET split = ? WHERE id = ?').run(equal ? 'equal' : 'amounts', id);
+        }
+      }
       for (const p of raw.payments || []) {
         if (cleanDate(p.paid_on)) db.prepare('INSERT INTO payments (subscription_id, user_id, paid_on, amount, currency) VALUES (?, ?, ?, ?, ?)').run(id, user.id, p.paid_on, cleanNum(p.amount), cleanCode(p.currency, currency));
       }
@@ -160,7 +190,7 @@ export function exportCsv(db, user) {
   return rows.join('\r\n') + '\r\n';
 }
 
-export function parseCsv(text) {
+export function parseCsv(text, separator = ',') {
   const rows = [];
   let row = [];
   let cell = '';
@@ -173,7 +203,7 @@ export function parseCsv(text) {
       else if (ch === '"') quoted = false;
       else cell += ch;
     } else if (ch === '"') quoted = true;
-    else if (ch === ',') { row.push(cell); cell = ''; }
+    else if (ch === separator) { row.push(cell); cell = ''; }
     else if (ch === '\n' || ch === '\r') {
       if (ch === '\r' && text[i + 1] === '\n') i++;
       row.push(cell); rows.push(row); row = []; cell = '';
@@ -208,8 +238,9 @@ export function importCsv(db, user, text, { ensureCurrency, today }) {
       category: col(r, 'category'),
       payment_method: col(r, 'payment_method'),
       member: col(r, 'member'),
-      status: col(r, 'status').toLowerCase() === 'cancelled' ? 'cancelled' : 'active',
+      status: col(r, 'status').toLowerCase(),
       cancelled_at: col(r, 'status').toLowerCase() === 'cancelled' ? today : null,
+      paused_at: today,
       url: col(r, 'url'),
       notes: col(r, 'notes'),
     };

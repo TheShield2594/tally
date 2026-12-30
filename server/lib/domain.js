@@ -1,6 +1,8 @@
 // Billing rules: costs, renewals, savings and the numbers behind each view.
 import * as D from './dates.js';
 import { transaction, plain } from './db.js';
+import { divide, loadShares } from './shares.js';
+import { getService } from '../../public/js/services.js';
 
 export const COLORS = ['blue', 'lavender', 'mint', 'gray', 'peach', 'rose'];
 const PRICE_UP_WINDOW_DAYS = 90;
@@ -26,31 +28,71 @@ export function toMain(amount, code, rates) {
   return rate > 0 ? amount / rate : amount;
 }
 
-export function monthlyCost(sub) {
-  return sub.price * D.paymentsPerMonth(sub.interval_unit, sub.interval_count);
+/** Whether the trial has a price of its own that still applies on `date`. The trial's last day is already full price. */
+export const onTrialPrice = (sub, date) => sub.trial_price != null && !!sub.trial_end && date < sub.trial_end;
+
+/** What a payment on `date` costs. */
+export const priceOn = (sub, date) => (onTrialPrice(sub, date) ? sub.trial_price : sub.price);
+
+/** The first payment at the full price, or null if it's cancelled before that or paused with no end. */
+export function firstFullPayment(sub) {
+  if (!sub.trial_end || !sub.next_payment) return null;
+  const paused = sub.status === 'paused';
+  if (paused && !sub.resume_at) return null;
+  const [first] = D.occurrences(paused ? paymentAfterPause(sub, sub.resume_at) : sub.next_payment, sub.interval_unit, sub.interval_count, sub.billing_day, sub.trial_end, '9999-12-31', 1);
+  return first && !(sub.cancel_at && sub.cancel_at <= first) ? first : null;
+}
+
+/** Where to cancel with the provider: the subscription's own link, else its service's. */
+export const cancelUrl = (sub) => (sub.cancel_url ?? getService(sub.service)?.cancelUrl) || null;
+
+/** How to store a link: null when it's what the service gives anyway, so corrections to the list reach it; empty when cleared. */
+export const storedCancelUrl = (url, service) => (url === (getService(service)?.cancelUrl ?? null) ? null : url ?? '');
+
+/** How many days ahead to send reminders, largest first. */
+export const reminderDays = (sub) => (sub.reminder_days ? sub.reminder_days.split(',').map(Number) : [sub.notify_days]);
+
+export function monthlyCost(sub, price = sub.price) {
+  return price * D.paymentsPerMonth(sub.interval_unit, sub.interval_count);
+}
+
+/** A paused subscription's first payment once it's running again on `date`: on its usual schedule, on or after that day. */
+export function paymentAfterPause(sub, date) {
+  if (!sub.next_payment || sub.next_payment >= date) return sub.next_payment ?? date;
+  return D.firstAfter(sub.next_payment, D.addDays(date, -1), sub.interval_unit, sub.interval_count, sub.billing_day);
+}
+
+/** Take a subscription off pause as of `date`. */
+export function resume(db, sub, date) {
+  const next = paymentAfterPause(sub, date);
+  db.prepare(`UPDATE subscriptions SET status = 'active', paused_at = NULL, resume_at = NULL, next_payment = ?, updated_at = datetime('now') WHERE id = ?`).run(next, sub.id);
+  return { ...sub, status: 'active', paused_at: null, resume_at: null, next_payment: next };
 }
 
 /**
  * Bring a user's subscriptions up to date for `today`:
+ *  - paused subscriptions whose resume date has arrived become active again;
  *  - auto-renewing subscriptions whose date has passed are logged as paid
  *    and moved to their next billing date;
  *  - planned cancellations whose date has arrived take effect.
  */
 export function rollForward(db, userId, today) {
-  const subs = db.prepare(`SELECT * FROM subscriptions WHERE user_id = ? AND status = 'active'`).all(userId);
+  const subs = db.prepare(`SELECT * FROM subscriptions WHERE user_id = ? AND status IN ('active', 'paused')`).all(userId);
   const insertPayment = db.prepare('INSERT INTO payments (subscription_id, user_id, paid_on, amount, currency) VALUES (?, ?, ?, ?, ?)');
   const hasPayment = db.prepare('SELECT 1 FROM payments WHERE subscription_id = ? AND paid_on = ?');
   const setNext = db.prepare(`UPDATE subscriptions SET next_payment = ?, updated_at = datetime('now') WHERE id = ?`);
-  const cancel = db.prepare(`UPDATE subscriptions SET status = 'cancelled', cancelled_at = ?, updated_at = datetime('now') WHERE id = ?`);
+  const cancel = db.prepare(`UPDATE subscriptions SET status = 'cancelled', cancelled_at = ?, paused_at = NULL, resume_at = NULL, updated_at = datetime('now') WHERE id = ?`);
 
   transaction(db, () => {
-    for (const s of subs) {
-      if (s.next_payment && s.auto_renew) {
+    for (let s of subs) {
+      // A cancellation planned for before the resume date comes first, so it never resumes.
+      if (s.status === 'paused' && s.resume_at && s.resume_at <= today && !(s.cancel_at && s.cancel_at <= s.resume_at)) s = resume(db, s, s.resume_at);
+      if (s.status === 'active' && s.next_payment && s.auto_renew) {
         const stop = s.cancel_at && s.cancel_at <= today ? s.cancel_at : today;
         let cur = s.next_payment;
         let guard = 0;
         while (cur && cur < stop && guard++ < 5000) {
-          if (!hasPayment.get(s.id, cur)) insertPayment.run(s.id, userId, cur, s.price, s.currency);
+          if (!hasPayment.get(s.id, cur)) insertPayment.run(s.id, userId, cur, priceOn(s, cur), s.currency);
           const next = D.nextCycle(cur, s.interval_unit, s.interval_count, s.billing_day);
           if (!next) break; // one-time purchase: logged once, date kept
           cur = next;
@@ -73,7 +115,7 @@ export function markPaid(db, sub, today) {
   const next = D.nextCycle(paidOn, sub.interval_unit, sub.interval_count, sub.billing_day);
   transaction(db, () => {
     db.prepare('INSERT INTO payments (subscription_id, user_id, paid_on, amount, currency) VALUES (?, ?, ?, ?, ?)')
-      .run(sub.id, sub.user_id, paidOn, sub.price, sub.currency);
+      .run(sub.id, sub.user_id, paidOn, priceOn(sub, paidOn), sub.currency);
     db.prepare(`UPDATE subscriptions SET next_payment = ?, updated_at = datetime('now') WHERE id = ?`)
       .run(next ?? paidOn, sub.id);
   });
@@ -84,29 +126,55 @@ function lastPriceChange(db, subId) {
 }
 
 /** Add the computed fields the interface shows next to each subscription. */
-export function decorate(db, sub, rates, today) {
+export function decorate(db, sub, rates, today, shares = []) {
   const s = plain(sub);
   const recurring = s.interval_unit !== 'once';
-  const monthly = recurring ? toMain(monthlyCost(s), s.currency, rates) : 0;
+  const active = s.status === 'active';
+  // What it costs now. Something cancelled during its trial would have gone on to cost the full price.
+  s.current_price = active ? priceOn(s, today) : s.price;
+  const monthly = recurring ? toMain(monthlyCost(s, s.current_price), s.currency, rates) : 0;
   s.monthly_cost = round2(monthly);
+  s.cancel_url = cancelUrl(s);
+  s.reminder_days = reminderDays(s);
   s.yearly_cost = round2(monthly * 12);
   // Unrounded, for totals: summing rounded per-item costs drifts (100/year shows as 99.96).
   Object.defineProperty(s, 'monthly_exact', { value: monthly, enumerable: false });
   s.price_main = round2(toMain(s.price, s.currency, rates));
+  s.due_price = s.next_payment ? priceOn(s, s.next_payment) : s.current_price;
+  s.due_main = round2(toMain(s.due_price, s.currency, rates));
+  s.full_price_from = s.trial_price != null && s.trial_end > today ? firstFullPayment(s) : null;
+  Object.defineProperty(s, 'rate', { value: toMain(1, s.currency, rates), enumerable: false });
   s.days_until = s.next_payment ? D.diffDays(today, s.next_payment) : null;
   s.paid = !recurring && isPaidOnce(db, s);
+
+  // Who carries the cost, as fractions of it: everyone in a split, else whoever pays.
+  const weight = shares.reduce((a, x) => a + x.weight, 0);
+  const people = shares.length
+    ? shares.map((x) => ({ member_id: x.member_id, name: x.name, part: weight > 0 ? x.weight / weight : 1 / shares.length }))
+    : [{ member_id: s.member_id, name: s.member_name ?? null, part: 1 }];
+  Object.defineProperty(s, 'people', { value: people, enumerable: false });
+  const parts = people.map((p) => p.part);
+  const now = divide(s.current_price, parts, s.currency);
+  const full = divide(s.price, parts, s.currency);
+  const split = people.length > 1;
+  s.split = split ? s.split : null;
+  s.shares = split ? people.map((p, i) => ({ member_id: p.member_id, name: p.name, amount: full[i], current: now[i] })) : [];
+  const mine = people.findIndex((p) => p.member_id == null);
+  s.my_share = mine >= 0 ? now[mine] : 0;
+  s.my_monthly = round2(mine >= 0 ? monthly * parts[mine] : 0);
+  Object.defineProperty(s, 'my_exact', { value: mine >= 0 ? monthly * parts[mine] : 0, enumerable: false });
 
   const change = lastPriceChange(db, s.id);
   s.last_price_change = change ? plain(change) : null;
 
-  const active = s.status === 'active';
   const flags = [];
   if (active && s.next_payment && s.days_until < 0 && !s.auto_renew && recurring) flags.push('overdue');
   if (active && s.days_until != null && s.days_until >= 0 && s.days_until <= SOON_DAYS && (recurring || s.days_until >= 0)) flags.push('renewing');
   if (active && s.trial_end && s.trial_end >= today) flags.push('trial');
   if (active && s.cancel_at) flags.push('cancelling');
   if (change && change.new_price > change.old_price && D.diffDays(change.changed_on, today) <= PRICE_UP_WINDOW_DAYS) flags.push('price_up');
-  if (!active) flags.push('cancelled');
+  if (s.status === 'paused') flags.push('paused');
+  if (s.status === 'cancelled') flags.push('cancelled');
   s.flags = flags;
   s.trial_days = s.trial_end ? D.diffDays(today, s.trial_end) : null;
   return s;
@@ -122,9 +190,13 @@ export function listSubscriptions(db, userId, today) {
     LEFT JOIN payment_methods pm ON pm.id = s.payment_method_id
     LEFT JOIN members m ON m.id = s.member_id
     WHERE s.user_id = ?
-    ORDER BY s.status = 'cancelled', s.next_payment IS NULL, s.next_payment, s.name COLLATE NOCASE`).all(userId);
-  return rows.map((r) => decorate(db, r, rates, today));
+    ORDER BY CASE s.status WHEN 'active' THEN 0 WHEN 'paused' THEN 1 ELSE 2 END, s.next_payment IS NULL, s.next_payment, s.name COLLATE NOCASE`).all(userId);
+  const shares = loadShares(db, userId);
+  return rows.map((r) => decorate(db, r, rates, today, shares.get(r.id)));
 }
+
+/** What active subscriptions cost a month, unrounded. */
+export const monthlyTotal = (subs) => subs.filter((s) => s.status === 'active').reduce((a, s) => a + exact(s), 0);
 
 /** What cancelling has saved this calendar year: payments that would have happened but didn't. */
 export function savings(subs, today) {
@@ -135,33 +207,36 @@ export function savings(subs, today) {
   for (const s of subs) {
     if (s.status !== 'cancelled' || !s.cancelled_at) continue;
     if (s.interval_unit === 'once') continue;
-    const cost = monthlyCost(s);
     monthly += s.price ? exact(s) : 0;
     const from = s.cancelled_at > yearStart ? s.cancelled_at : yearStart;
     // The first payment that would have been taken after cancelling.
     const first = D.firstAfter(s.next_payment || s.cancelled_at, s.cancelled_at, s.interval_unit, s.interval_count, s.billing_day);
     const missed = D.occurrences(first, s.interval_unit, s.interval_count, s.billing_day, from, today);
-    if (missed.length && cost > 0) {
-      total += missed.length * s.price_main;
+    const saved = missed.reduce((a, date) => a + round2(priceOn(s, date) * s.rate), 0);
+    if (saved > 0) {
+      total += saved;
       count++;
     }
   }
   return { this_year: round2(total), subscriptions: count, monthly: round2(monthly), yearly: round2(monthly * 12) };
 }
 
-/** Every expected payment of active subscriptions between `from` and `to`. */
+/** Every expected payment between `from` and `to`: active subscriptions, and paused ones from their resume date on. */
 export function schedule(subs, from, to) {
   const out = [];
   for (const s of subs) {
-    if (s.status !== 'active' || !s.next_payment) continue;
+    if (!s.next_payment) continue;
+    if (s.status !== 'active' && !(s.status === 'paused' && s.resume_at)) continue;
     if (s.paid) continue; // a one-time purchase that's already paid
+    const first = s.status === 'paused' ? paymentAfterPause(s, s.resume_at) : s.next_payment;
     // A planned cancellation stops payments from that day on.
     const end = s.cancel_at && s.cancel_at <= to ? D.addDays(s.cancel_at, -1) : to;
     const dates = s.interval_unit === 'once'
-      ? (s.next_payment >= from && s.next_payment <= end ? [s.next_payment] : [])
-      : D.occurrences(s.next_payment, s.interval_unit, s.interval_count, s.billing_day, from, end, 400);
+      ? (first >= from && first <= end ? [first] : [])
+      : D.occurrences(first, s.interval_unit, s.interval_count, s.billing_day, from, end, 400);
     for (const date of dates) {
-      out.push({ date, subscription_id: s.id, name: s.name, price: s.price, currency: s.currency, amount_main: s.price_main, color: s.color, logo: s.logo, service: s.service });
+      const price = priceOn(s, date);
+      out.push({ date, subscription_id: s.id, name: s.name, price, currency: s.currency, amount_main: round2(price * s.rate), color: s.color, logo: s.logo, service: s.service });
     }
   }
   return out.sort((a, b) => a.date.localeCompare(b.date) || a.name.localeCompare(b.name));
@@ -175,23 +250,24 @@ export function dashboard(db, user, today) {
   const monthStart = D.startOfMonth(today);
   const monthEnd = D.endOfMonth(today);
 
-  const monthlyTotal = active.reduce((a, s) => a + exact(s), 0);
+  const total = monthlyTotal(subs);
   const paidThisMonth = db.prepare('SELECT amount, currency FROM payments WHERE user_id = ? AND paid_on BETWEEN ? AND ?')
     .all(user.id, monthStart, monthEnd)
     .reduce((a, p) => a + toMain(p.amount, p.currency, rates), 0);
-  const remaining = schedule(active, today, monthEnd);
+  const remaining = schedule(subs, today, monthEnd);
   const overdue = active.filter((s) => s.flags.includes('overdue'));
-  const stillToPay = remaining.reduce((a, p) => a + p.amount_main, 0) + overdue.reduce((a, s) => a + s.price_main, 0);
+  const stillToPay = remaining.reduce((a, p) => a + p.amount_main, 0) + overdue.reduce((a, s) => a + s.due_main, 0);
 
   return {
     today,
     currency: user.main_currency,
-    counts: { active: active.length, cancelled: subs.length - active.length },
-    monthly_total: round2(monthlyTotal),
-    yearly_total: round2(monthlyTotal * 12),
+    counts: { active: active.length, paused: subs.filter((s) => s.status === 'paused').length, cancelled: subs.filter((s) => s.status === 'cancelled').length },
+    monthly_total: round2(total),
+    yearly_total: round2(total * 12),
+    my_monthly_total: round2(active.reduce((a, s) => a + s.my_exact, 0)),
     month: { paid: round2(paidThisMonth), remaining: round2(stillToPay), total: round2(paidThisMonth + stillToPay) },
-    budget: user.budget ? { amount: user.budget, left: round2(user.budget - monthlyTotal), used: monthlyTotal / user.budget } : null,
-    upcoming: schedule(active.filter((s) => !s.flags.includes('overdue')), today, D.addDays(today, 30)).slice(0, 12),
+    budget: user.budget ? { amount: user.budget, left: round2(user.budget - total), used: total / user.budget } : null,
+    upcoming: schedule(subs.filter((s) => !s.flags.includes('overdue')), today, D.addDays(today, 30)).slice(0, 12),
     overdue: overdue.map(pick),
     trials: active.filter((s) => s.trial_end && s.trial_days >= 0 && s.trial_days <= 14).map(pick),
     cancelling: active.filter((s) => s.cancel_at).map(pick),
@@ -202,9 +278,25 @@ export function dashboard(db, user, today) {
 
 function pick(s) {
   return {
-    id: s.id, name: s.name, price: s.price, currency: s.currency, price_main: s.price_main,
+    id: s.id, name: s.name, price: s.price, currency: s.currency, price_main: s.price_main, current_price: s.current_price, due_price: s.due_price,
+    interval_unit: s.interval_unit, interval_count: s.interval_count,
     next_payment: s.next_payment, days_until: s.days_until, color: s.color, logo: s.logo, service: s.service,
     trial_end: s.trial_end, trial_days: s.trial_days, cancel_at: s.cancel_at, last_price_change: s.last_price_change,
+  };
+}
+
+/** The few numbers a widget or a home automation sensor needs. */
+export function summary(db, user, today, limit = 5) {
+  const d = dashboard(db, user, today);
+  return {
+    today,
+    currency: d.currency,
+    monthly_total: d.monthly_total,
+    left_this_month: d.month.remaining,
+    paid_this_month: d.month.paid,
+    budget_left: d.budget?.left ?? null,
+    overdue: d.overdue.length,
+    next_payments: d.upcoming.slice(0, limit).map((p) => ({ name: p.name, date: p.date, days_until: D.diffDays(today, p.date), amount: p.price, currency: p.currency })),
   };
 }
 
@@ -214,6 +306,7 @@ export function stats(db, user, today) {
   const rates = rateMap(db, user.id);
   const active = subs.filter((s) => s.status === 'active');
 
+  const sorted = (map) => [...map.values()].map((e) => ({ ...e, monthly: round2(e.monthly) })).sort((a, b) => b.monthly - a.monthly);
   const group = (key, label, colorKey) => {
     const map = new Map();
     for (const s of active) {
@@ -223,15 +316,25 @@ export function stats(db, user, today) {
       entry.count++;
       map.set(k, entry);
     }
-    return [...map.values()].map((e) => ({ ...e, monthly: round2(e.monthly) })).sort((a, b) => b.monthly - a.monthly);
+    return sorted(map);
   };
+
+  const byMember = new Map();
+  for (const s of active) {
+    for (const p of s.people) {
+      const entry = byMember.get(p.member_id ?? 0) || { id: p.member_id ?? null, name: p.name, color: null, monthly: 0, count: 0 };
+      entry.monthly += exact(s) * p.part;
+      entry.count++;
+      byMember.set(p.member_id ?? 0, entry);
+    }
+  }
 
   // Twelve months back from actual payments, twelve forward from the schedule.
   const months = [];
   const thisMonth = D.startOfMonth(today);
   const paid = db.prepare('SELECT paid_on, amount, currency FROM payments WHERE user_id = ? AND paid_on >= ?')
     .all(user.id, D.addMonths(thisMonth, -11));
-  const future = schedule(active, today, D.endOfMonth(D.addMonths(thisMonth, 11)));
+  const future = schedule(subs, today, D.endOfMonth(D.addMonths(thisMonth, 11)));
   for (let i = -11; i <= 11; i++) {
     const start = D.addMonths(thisMonth, i);
     const key = start.slice(0, 7);
@@ -246,9 +349,9 @@ export function stats(db, user, today) {
 
   return {
     currency: user.main_currency,
-    monthly_total: round2(active.reduce((a, s) => a + exact(s), 0)),
+    monthly_total: round2(monthlyTotal(subs)),
     by_category: group('category_id', 'category_name', 'category_color'),
-    by_member: group('member_id', 'member_name'),
+    by_member: sorted(byMember),
     by_payment_method: group('payment_method_id', 'payment_method_name'),
     months,
     top,
@@ -273,11 +376,11 @@ export function calendar(db, user, month, today) {
   }
   for (const s of active.filter((x) => x.flags.includes('overdue'))) {
     if (s.next_payment >= start && s.next_payment <= end) {
-      events.push({ date: s.next_payment, subscription_id: s.id, name: s.name, price: s.price, currency: s.currency, amount_main: s.price_main, color: s.color, logo: s.logo, service: s.service, state: 'overdue' });
+      events.push({ date: s.next_payment, subscription_id: s.id, name: s.name, price: s.due_price, currency: s.currency, amount_main: s.due_main, color: s.color, logo: s.logo, service: s.service, state: 'overdue' });
     }
   }
   const from = today > start ? today : start;
-  for (const e of schedule(active.filter((x) => !x.flags.includes('overdue')), from, end)) {
+  for (const e of schedule(subs.filter((x) => !x.flags.includes('overdue')), from, end)) {
     events.push({ ...e, state: 'upcoming' });
   }
   events.sort((a, b) => a.date.localeCompare(b.date) || a.name.localeCompare(b.name));

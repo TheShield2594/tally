@@ -156,7 +156,7 @@ describe('with sample data', () => {
     const form = page.getByRole('dialog', { name: 'Add subscription' });
     await form.getByText('More options').click();
     const remind = form.getByLabel('Remind me');
-    const trial = form.getByLabel('Free trial ends');
+    const trial = form.getByLabel('Trial ends');
     await trial.fill('2026-07-01');
     assert.equal(await remind.isChecked(), true);
     await trial.fill('');

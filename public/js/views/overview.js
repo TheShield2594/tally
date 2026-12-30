@@ -1,4 +1,4 @@
-import { h, icon, avatar, money, moneyShort, fmtDate, relDays, badge, emptyState, toast, enable } from '../ui.js';
+import { h, icon, avatar, money, moneyShort, fmtDate, relDays, perUnit, badge, emptyState, toast, enable } from '../ui.js';
 import { api } from '../api.js';
 import { openForm, openDetail } from '../subscription.js';
 
@@ -6,17 +6,17 @@ export async function overview(ctx) {
   const d = await api.get('/api/dashboard');
   const cur = d.currency;
 
-  if (!d.counts.active && !d.counts.cancelled) {
+  if (!d.counts.active && !d.counts.paused && !d.counts.cancelled) {
     return h('div', { class: 'page' },
       pageHead('Overview'),
       h('section', { class: 'card' }, emptyState('Nothing tracked yet', 'Add your first subscription and Tally will work out what you spend each month, what’s due next and what you’ve saved.',
         h('div', { class: 'empty-actions' },
-          h('button', { class: 'btn btn-primary', onclick: async () => { if (await openForm(ctx)) ctx.refresh(); } }, icon('plus', 18), 'Add subscription'),
+          h('button', { class: 'btn btn-primary', disabled: ctx.offline, onclick: async () => { if (await openForm(ctx)) ctx.refresh(); } }, icon('plus', 18), 'Add subscription'),
           h('a', { class: 'btn btn-ghost', href: '#/settings/data' }, 'Import from Wallos or a file')))));
   }
 
   const cells = [
-    stripCell('Per month', moneyShort(d.monthly_total, cur), `${d.counts.active} active`, 'blue'),
+    stripCell('Per month', moneyShort(d.monthly_total, cur), `${d.counts.active} active${d.counts.paused ? `, ${d.counts.paused} paused` : ''}${ctx.user.show_my_share && d.my_monthly_total !== d.monthly_total ? ` · my share ${money(d.my_monthly_total, cur)}` : ''}`, 'blue'),
     stripCell('Per year', moneyShort(d.yearly_total, cur), 'at today’s prices', 'lavender'),
     stripCell('Left this month', moneyShort(d.month.remaining, cur), `${moneyShort(d.month.paid, cur)} paid so far`, 'mint'),
     d.budget
@@ -27,7 +27,7 @@ export async function overview(ctx) {
 
   const attention = [
     ...d.overdue.map((s) => attnRow(ctx, s, badge(`${-s.days_until} days overdue`, 'overdue'), `was due ${fmtDate(s.next_payment)}`,
-      h('button', { type: 'button', class: 'btn btn-small', 'aria-label': `Mark as paid: ${s.name}`, onclick: async (e) => {
+      h('button', { type: 'button', class: 'btn btn-small', disabled: ctx.offline, 'aria-label': `Mark as paid: ${s.name}`, onclick: async (e) => {
         const btn = e.currentTarget;
         if (btn.disabled) return;
         btn.disabled = true; // one payment per click, even on a double click
@@ -42,7 +42,7 @@ export async function overview(ctx) {
       } }, 'Mark as paid'))),
     ...d.price_ups.map((s) => attnRow(ctx, s, badge('Price went up', 'overdue', 'up'),
       `${money(s.last_price_change.old_price, s.currency)} → ${money(s.last_price_change.new_price, s.currency)} on ${fmtDate(s.last_price_change.changed_on)}`)),
-    ...d.trials.map((s) => attnRow(ctx, s, badge(s.trial_days === 0 ? 'Trial ends today' : `Trial ends ${relDays(s.trial_days)}`, 'info'), `then ${money(s.price, s.currency)}`)),
+    ...d.trials.map((s) => attnRow(ctx, s, badge(s.trial_days === 0 ? 'Trial ends today' : `Trial ends ${relDays(s.trial_days)}`, 'info'), `then ${money(s.price, s.currency)}${perUnit(s.interval_unit, s.interval_count)}`)),
     ...d.cancelling.map((s) => attnRow(ctx, s, badge(`Ends ${fmtDate(s.cancel_at)}`, 'neutral'), 'cancellation planned')),
   ];
 
@@ -105,5 +105,5 @@ function attnRow(ctx, s, b, text, action) {
   return h('li', { class: action && 'row-split' }, h('button', { type: 'button', class: 'row', dataset: { focus: `attn-${s.id}` }, onclick: () => openDetail(ctx, s.id) },
     avatar(s),
     h('span', { class: 'row-main' }, h('span', { class: 'row-title' }, h('span', { class: 'row-name' }, s.name), b), h('span', { class: 'row-meta' }, text)),
-    action ? null : h('span', { class: 'row-amount' }, h('strong', money(s.price, s.currency)))), action);
+    action ? null : h('span', { class: 'row-amount' }, h('strong', money(s.current_price, s.currency)))), action);
 }

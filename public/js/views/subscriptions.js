@@ -13,9 +13,9 @@ export async function subscriptions(ctx) {
   const render = () => {
     const q = state.q.trim().toLowerCase();
     let rows = all.filter((s) =>
-      (state.status === 'all' || (state.status === 'active' ? s.status === 'active' : s.status !== 'active'))
+      (state.status === 'all' || s.status === state.status)
       && (!state.category || String(s.category_id ?? 'none') === state.category)
-      && (!q || [s.name, s.notes, s.category_name, s.payment_method_name, s.member_name].some((t) => t && t.toLowerCase().includes(q))));
+      && (!q || [s.name, s.notes, s.category_name, s.payment_method_name, s.member_name, ...s.shares.map((x) => x.name)].some((t) => t && t.toLowerCase().includes(q))));
     const sorters = {
       next: (a, b) => (a.next_payment || '9999').localeCompare(b.next_payment || '9999'),
       name: (a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }),
@@ -47,7 +47,7 @@ export async function subscriptions(ctx) {
   const toolbar = h('div', { class: 'toolbar' },
     h('label', { class: 'search' }, icon('search', 18),
       h('input', { type: 'search', placeholder: 'Search', 'aria-label': 'Search subscriptions', value: state.q, oninput: (e) => { state.q = e.target.value; render(); } })),
-    h('div', { class: 'seg', role: 'group', 'aria-label': 'Status' }, seg('active', 'Active'), seg('cancelled', 'Cancelled'), seg('all', 'All')),
+    h('div', { class: 'seg', role: 'group', 'aria-label': 'Status' }, seg('active', 'Active'), seg('paused', 'Paused'), seg('cancelled', 'Cancelled'), seg('all', 'All')),
     select('category', cats, state.category, { 'aria-label': 'Category', onchange: (e) => { state.category = e.target.value; render(); } }),
     select('sort', [['next', 'Next payment'], ['name', 'Name'], ['price', 'Monthly cost']], state.sort, { 'aria-label': 'Sort by', onchange: (e) => { state.sort = e.target.value; render(); } }));
 
@@ -56,5 +56,5 @@ export async function subscriptions(ctx) {
 }
 
 function addBtn(ctx) {
-  return h('button', { class: 'btn btn-primary', onclick: async () => { if (await openForm(ctx)) ctx.refresh(); } }, icon('plus', 18), 'Add subscription');
+  return h('button', { class: 'btn btn-primary', disabled: ctx.offline, onclick: async () => { if (await openForm(ctx)) ctx.refresh(); } }, icon('plus', 18), 'Add subscription');
 }

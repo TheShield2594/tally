@@ -2,6 +2,7 @@ import { h, icon, money, fmtDate, field, select, colorPicker, toast, confirmDial
 import { shortcutsOn, setShortcuts } from '../shortcuts.js';
 import { api } from '../api.js';
 import { pageHead } from './overview.js';
+import { reviewStatement } from '../statement.js';
 
 const SECTIONS = [
   ['general', 'General'],
@@ -38,6 +39,8 @@ async function general(ctx) {
     h('div', { class: 'grid-2' },
       field('Main currency', select('main_currency', items.map((c) => [c.code, c.code]), u.main_currency), 'Totals are shown in this currency. Add more under Currencies.'),
       field('Monthly budget', h('input', { name: 'budget', type: 'number', min: 0, step: '0.01', value: u.budget ?? '', placeholder: 'No budget', inputmode: 'decimal' }), 'Optional. Shown as a gauge on the overview.')),
+    ctx.lists.members.length ? h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'show_my_share', checked: u.show_my_share }),
+      h('span', h('strong', 'Show my share'), h('small', 'Next to the full price of anything you split with, or that’s paid by, someone else.'))) : null,
     h('fieldset', { class: 'field' }, h('legend', 'Appearance'),
       h('div', { class: 'seg' }, [['system', 'Match system'], ['dark', 'Dark'], ['light', 'Light']].map(([v, l]) =>
         h('label', { class: 'seg-btn seg-radio' }, h('input', { type: 'radio', name: 'theme', value: v, checked: u.theme === v }), l)))),
@@ -46,6 +49,7 @@ async function general(ctx) {
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     const fd = Object.fromEntries(new FormData(form));
+    if (form.elements.show_my_share) fd.show_my_share = form.elements.show_my_share.checked;
     try {
       const { user } = await api.put('/api/settings', fd);
       ctx.setUser(user);
@@ -63,7 +67,7 @@ async function lists(ctx) {
   return h('div', { class: 'stack' },
     await listEditor(ctx, '/api/categories', 'Categories', 'Group subscriptions and see spending by category.', true),
     await listEditor(ctx, '/api/payment-methods', 'Payment methods', 'Cards and accounts you pay with.'),
-    await listEditor(ctx, '/api/members', 'Household', 'People who pay for subscriptions. Leave empty if it’s only you.'));
+    await listEditor(ctx, '/api/members', 'Household', 'People who pay for subscriptions or share their cost. Leave empty if it’s only you.'));
 }
 
 async function listEditor(ctx, url, title, desc, withColor = false) {
@@ -86,7 +90,7 @@ async function listEditor(ctx, url, title, desc, withColor = false) {
           if (res) { await api.put(`${url}/${it.id}`, res); await ctx.reloadLists(); draw(); }
         } }, icon('edit', 16)),
         h('button', { class: 'icon-btn', 'aria-label': `Remove ${it.name}`, onclick: async () => {
-          if (await confirmDialog({ title: `Remove ${it.name}?`, text: it.used ? 'Subscriptions using it keep working; they just lose this label.' : null, confirm: 'Remove', danger: true })) {
+          if (await confirmDialog({ title: `Remove ${it.name}?`, text: !it.used ? null : url === '/api/members' ? 'What they pay for, and their share of anything that’s split, becomes yours.' : 'Subscriptions using it keep working; they just lose this label.', confirm: 'Remove', danger: true })) {
             await api.del(`${url}/${it.id}`); await ctx.reloadLists(); draw();
           }
         } }, icon('trash', 16))))) : h('p', { class: 'muted small' }, 'None yet.'),
@@ -157,7 +161,7 @@ async function reminders(ctx) {
   const draw = async () => {
     const { types, items } = await api.get('/api/channels');
     await drawBrowser(ctx, browserCard);
-    mount(wrap, browserCard, card('Other channels', 'Where else reminders go. Turn reminders on for each subscription in its edit form. Tally checks once an hour.',
+    mount(wrap, browserCard, reminderDefaults(ctx), card('Other channels', 'Where else reminders go. Turn reminders on for each subscription in its edit form.',
       items.length ? h('ul', { class: 'edit-list' }, items.map((c) => h('li',
         icon('bell', 18),
         h('span', { class: 'grow' }, h('strong', c.name), h('small', { class: 'muted' }, ` · ${types[c.type]?.label}${c.enabled ? '' : ' · paused'}`)),
@@ -175,6 +179,36 @@ async function reminders(ctx) {
   };
   await draw();
   return wrap;
+}
+
+/** When reminders go out, what new subscriptions start with, and the budget alert. */
+function reminderDefaults(ctx) {
+  const u = ctx.user;
+  const hours = [['', 'As soon as they’re due'], ...Array.from({ length: 24 }, (_, n) => [n, new Date(2024, 0, 1, n).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })])];
+  const form = h('form', { class: 'form', novalidate: true },
+    h('div', { class: 'grid-2' },
+      field('Send at', select('remind_hour', hours, u.remind_hour), 'In the server’s time zone.'),
+      field('Days before', h('input', { name: 'default_reminder_days', value: u.default_reminder_days.join(', ') }), 'For new subscriptions. Separate several with commas: 7, 1')),
+    h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'default_notify', checked: u.default_notify }),
+      h('span', h('strong', 'Remind me about new subscriptions'), h('small', 'Turns “Remind me” on when you add one. Trials and planned cancellations turn it on either way.'))),
+    h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'budget_alert', checked: u.budget_alert }),
+      h('span', h('strong', 'Tell me when I go over my budget'), h('small', u.budget ? `Sent once when the monthly total passes ${money(u.budget, u.main_currency)}.` : 'Set a monthly budget under General first.'))),
+    h('div', { class: 'form-actions' }, h('button', { class: 'btn btn-primary', type: 'submit' }, 'Save')));
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(form);
+    try {
+      const { user } = await api.put('/api/settings', {
+        remind_hour: fd.get('remind_hour'), default_reminder_days: fd.get('default_reminder_days'), default_notify: fd.has('default_notify'), budget_alert: fd.has('budget_alert'),
+      });
+      ctx.setUser(user);
+      toast('Saved');
+    } catch (err) {
+      if (err.field === 'Reminder days') err.field = 'default_reminder_days';
+      showFormError(form, err);
+    }
+  });
+  return card('When to remind', null, form);
 }
 
 // ---------- this browser's notifications ----------
@@ -294,6 +328,17 @@ function channelForm(types, c) {
 // ---------- calendar feed & API ----------
 async function integrations(ctx) {
   const wrap = h('div', { class: 'stack' });
+  const keyButtons = (path, flag, what) => h('div', { class: 'form-actions' },
+    ctx.user[flag] ? h('button', { class: 'btn btn-ghost danger-text', onclick: async () => { await api.del(`/api/settings/${path}`); ctx.setUser({ ...ctx.user, [flag]: false }); draw(); } }, `Revoke ${what}`) : null,
+    h('button', { class: 'btn btn-ghost', onclick: async () => {
+      let key;
+      try { key = (await api.post(`/api/settings/${path}`)).api_key; } catch (err) { toast(err.message, 'error'); return; }
+      ctx.setUser({ ...ctx.user, [flag]: true });
+      await openDialog((close) => h('div', { class: 'dialog-body dialog-small' }, h('h2', what === 'key' ? 'Your API key' : 'Your read-only key'), h('p', { class: 'muted' }, 'Copy it now; it won’t be shown again.'),
+        h('div', { class: 'copy-row' }, h('input', { readonly: true, value: key, 'aria-label': 'API key' }), h('button', { class: 'btn btn-ghost', onclick: () => navigator.clipboard.writeText(key).then(() => toast('Copied')) }, 'Copy')),
+        h('div', { class: 'dialog-actions' }, h('button', { class: 'btn btn-primary', onclick: () => close() }, 'Done'))));
+      draw();
+    } }, `${ctx.user[flag] ? 'Replace' : 'Create'} ${what}`));
   const draw = async () => {
     const { token } = await api.get('/api/settings/calendar-feed');
     const feedUrl = token ? `${location.origin}/calendar/${token}.ics` : null;
@@ -305,17 +350,10 @@ async function integrations(ctx) {
           feedUrl ? h('button', { class: 'btn btn-ghost danger-text', onclick: async () => { await api.del('/api/settings/calendar-feed'); draw(); } }, 'Turn off') : null,
           h('button', { class: 'btn btn-ghost', onclick: async () => { await api.post('/api/settings/calendar-feed'); toast(feedUrl ? 'New link made; the old one stops working' : 'Feed on'); draw(); } }, feedUrl ? 'Make a new link' : 'Turn on')),
         h('p', { class: 'muted small' }, 'Anyone with the link can see your subscription names and prices, so keep it private.')),
-      card('API key', 'For scripts and home automation. Send it as “Authorization: Bearer <key>” to any /api address.',
-        h('div', { class: 'form-actions' },
-          ctx.user.has_api_key ? h('button', { class: 'btn btn-ghost danger-text', onclick: async () => { await api.del('/api/settings/api-key'); ctx.setUser({ ...ctx.user, has_api_key: false }); draw(); } }, 'Revoke key') : null,
-          h('button', { class: 'btn btn-ghost', onclick: async () => {
-            const { api_key } = await api.post('/api/settings/api-key');
-            ctx.setUser({ ...ctx.user, has_api_key: true });
-            await openDialog((close) => h('div', { class: 'dialog-body dialog-small' }, h('h2', 'Your API key'), h('p', { class: 'muted' }, 'Copy it now; it won’t be shown again.'),
-              h('div', { class: 'copy-row' }, h('input', { readonly: true, value: api_key, 'aria-label': 'API key' }), h('button', { class: 'btn btn-ghost', onclick: () => navigator.clipboard.writeText(api_key).then(() => toast('Copied')) }, 'Copy')),
-              h('div', { class: 'dialog-actions' }, h('button', { class: 'btn btn-primary', onclick: () => close() }, 'Done'))));
-            draw();
-          } }, ctx.user.has_api_key ? 'Replace key' : 'Create key'))));
+      card('Read-only key', 'For widgets and dashboards, such as Home Assistant. It can see your subscriptions and totals, and can’t change anything, export your data or open your settings.',
+        keyButtons('read-key', 'has_read_key', 'read-only key')),
+      card('API key', 'For scripts that add or change subscriptions. It can do almost everything you can, so prefer the read-only key where that’s enough. Send either as “Authorization: Bearer <key>”.',
+        keyButtons('api-key', 'has_api_key', 'key')));
   };
   await draw();
   return wrap;
@@ -340,6 +378,17 @@ async function data(ctx) {
           try { done(await api.upload(`/api/import/wallos${wallosUser.value ? `?user=${encodeURIComponent(wallosUser.value)}` : ''}`, f)); } catch (err) { fail(err); }
         }) }, icon('upload', 16), 'Choose wallos.db')),
       h('p', { class: 'muted small' }, 'If your Wallos had several accounts, type the one to bring over. Otherwise the first account is used.')),
+    card('Find subscriptions in a bank statement', 'Download your transactions from your bank as a CSV file and choose it here; a year works best. Tally looks for payments that repeat and shows them for you to pick from. The statement itself isn’t kept.',
+      h('div', { class: 'form-actions start' },
+        h('button', { class: 'btn btn-ghost', disabled: ctx.user.demo, onclick: () => pick('.csv,.txt,text/csv,text/plain', async (f) => {
+          try {
+            const added = await reviewStatement(ctx, f, await api.upload('/api/statement', f));
+            if (!added) return;
+            toast(`Added ${added} subscription${added === 1 ? '' : 's'}`);
+            ctx.reloadLists();
+            location.hash = '#/subscriptions';
+          } catch (err) { fail(err); }
+        }) }, icon('search', 16), 'Choose a statement (CSV)'))),
     card('Backup', 'A full copy of your subscriptions, payment history, price changes and lists.',
       h('div', { class: 'form-actions start' },
         h('a', { class: 'btn btn-ghost', href: '/api/export', download: true }, icon('download', 16), 'Download backup (JSON)'),

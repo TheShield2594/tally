@@ -143,6 +143,43 @@ const MIGRATIONS = [
   `
   ALTER TABLE subscriptions ADD COLUMN service TEXT;
   `,
+  // What a trial costs until trial_end; "price" is what it becomes. Null: the trial has no price of its own.
+  `
+  ALTER TABLE subscriptions ADD COLUMN trial_price REAL;
+  `,
+  `
+  ALTER TABLE subscriptions ADD COLUMN paused_at TEXT;
+  ALTER TABLE subscriptions ADD COLUMN resume_at TEXT;
+  `,
+  // Null: use the service's own cancellation page, if it has one. Empty: cleared by hand.
+  `
+  ALTER TABLE subscriptions ADD COLUMN cancel_url TEXT;
+  `,
+  // reminder_days: "7,1", or null for just notify_days. remind_hour: null sends as soon as a reminder is due.
+  `
+  ALTER TABLE subscriptions ADD COLUMN reminder_days TEXT;
+  ALTER TABLE users ADD COLUMN remind_hour INTEGER;
+  ALTER TABLE users ADD COLUMN default_notify INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE users ADD COLUMN default_reminder_days TEXT NOT NULL DEFAULT '3';
+  ALTER TABLE users ADD COLUMN budget_alert INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE users ADD COLUMN budget_alerted INTEGER NOT NULL DEFAULT 0;
+  `,
+  // split: "equal", "amounts" or null for one person. A null member is the account holder.
+  `
+  ALTER TABLE subscriptions ADD COLUMN split TEXT;
+  CREATE TABLE subscription_shares (
+    id INTEGER PRIMARY KEY,
+    subscription_id INTEGER NOT NULL REFERENCES subscriptions(id) ON DELETE CASCADE,
+    member_id INTEGER REFERENCES members(id) ON DELETE SET NULL,
+    weight REAL NOT NULL
+  );
+  CREATE INDEX shares_sub ON subscription_shares(subscription_id);
+  CREATE INDEX shares_member ON subscription_shares(member_id);
+  ALTER TABLE users ADD COLUMN show_my_share INTEGER NOT NULL DEFAULT 0;
+  `,
+  `
+  ALTER TABLE users ADD COLUMN read_key_hash TEXT;
+  `,
 ];
 
 export function openDatabase(file) {

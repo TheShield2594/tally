@@ -8,9 +8,11 @@ import * as auth from './lib/auth.js';
 import * as D from './lib/dates.js';
 import { getService } from '../public/js/services.js';
 import * as domain from './lib/domain.js';
+import { saveShares, settleShares } from './lib/shares.js';
 import * as v from './lib/validate.js';
 import { CHANNEL_TYPES, redactConfig, deliver, userChannels } from './lib/notify.js';
 import { exportJson, exportCsv, importJson, importWallos, importCsv } from './lib/transfer.js';
+import { readStatement } from './lib/statement.js';
 import { buildIcs } from './lib/ics.js';
 import * as totp from './lib/totp.js';
 import { qrSvg } from './lib/qr.js';
@@ -269,17 +271,46 @@ export function createApp({
   // Validators report the label people see; the form needs the input name.
   const SUB_FIELD_NAMES = {
     Name: 'name', Price: 'price', Currency: 'currency', 'Billing interval': 'interval_count', 'Next payment': 'next_payment',
-    'Start date': 'start_date', Website: 'url', Notes: 'notes', 'Reminder days': 'notify_days', 'Trial end': 'trial_end', 'Cancel on': 'cancel_at',
+    'Start date': 'start_date', Website: 'url', 'Cancellation page': 'cancel_url', Notes: 'notes', 'Reminder days': 'reminder_days', 'Trial end': 'trial_end', 'Trial price': 'trial_price', 'Cancel on': 'cancel_at',
   };
-  const readSub = (body, userId, existing) => {
+  const readSub = (body, user, existing) => {
     try {
-      return readSubFields(body, userId, existing);
+      return readSubFields(body, user, existing);
     } catch (err) {
       if (err instanceof HttpError && err.details?.field) err.details.field = SUB_FIELD_NAMES[err.details.field] ?? err.details.field;
       throw err;
     }
   };
-  const readSubFields = (body, userId, existing) => {
+  // `reminder_days` lists them all. `notify_days` is the older field for a single one: sending back
+  // the number that was read leaves the list alone, and any other number replaces it.
+  const readReminders = (body, user, existing) => {
+    let days;
+    if (body.reminder_days !== undefined) days = v.reminderDays(body.reminder_days);
+    else if (body.notify_days != null && body.notify_days !== '' && !(existing && Number(body.notify_days) === existing.notify_days)) days = v.reminderDays(body.notify_days);
+    else days = existing ? domain.reminderDays(existing) : v.reminderDays(user.default_reminder_days);
+    return { notify_days: days[0], reminder_days: days.join(',') };
+  };
+  /** Who shares the cost: undefined to leave it as it is, [] for one person. */
+  const readShares = (body, user, price) => {
+    if (body.shares === undefined && body.split === undefined) return undefined;
+    const list = body.split === null || body.split === '' ? [] : body.shares ?? [];
+    const fail = (msg) => { throw bad(msg, { field: 'split' }); };
+    if (!Array.isArray(list) || list.some((x) => !x || typeof x !== 'object')) fail('Shares must be a list of people');
+    if (!list.length && !body.split) return { split: null, shares: [] };
+    const split = body.split ?? (list.every((x) => x.amount != null) ? 'amounts' : 'equal');
+    if (!['equal', 'amounts'].includes(split)) fail('Split must be equal or amounts');
+    const shares = list.map((x) => ({
+      member_id: owned('members', x.member_id, user.id),
+      weight: split === 'equal' ? 1 : v.num(x.amount, 'Share', { required: true, min: 0, max: 1e9 }),
+    }));
+    if (shares.length < 2) fail('Choose at least two people to split it between');
+    if (new Set(shares.map((x) => x.member_id)).size < shares.length) fail('Each person can only have one share');
+    const sum = shares.reduce((a, x) => a + x.weight, 0);
+    if (split === 'amounts' && Math.abs(sum - price) > 0.0005) fail(`The shares add up to ${domain.round2(sum)}, but the price is ${price}`);
+    return { split, shares };
+  };
+  const readSubFields = (body, user, existing) => {
+    const userId = user.id;
     const s = {
       name: v.str(body.name, 'Name', { required: true, min: 1, max: 120 }),
       price: v.num(body.price, 'Price', { required: true, min: 0, max: 1e9 }),
@@ -297,14 +328,20 @@ export function createApp({
       color: v.color(body.color),
       service: body.service === undefined ? existing?.service ?? null : getService(body.service)?.id ?? null,
       // Trials and planned cancellations are easy to forget, so new ones get a reminder unless it's turned down.
-      notify: (body.notify === undefined ? !existing && !!(body.trial_end || body.cancel_at) : v.bool(body.notify)) ? 1 : 0,
-      notify_days: v.num(body.notify_days ?? 3, 'Reminder days', { min: 0, max: 60, integer: true }) ?? 3,
+      notify: (body.notify === undefined ? !existing && !!(user.default_notify || body.trial_end || body.cancel_at) : v.bool(body.notify)) ? 1 : 0,
+      ...readReminders(body, user, existing),
       trial_end: v.date(body.trial_end, 'Trial end'),
+      trial_price: body.trial_price === undefined ? existing?.trial_price ?? null : v.num(body.trial_price, 'Trial price', { min: 0, max: 1e9 }),
       cancel_at: v.date(body.cancel_at, 'Cancel on'),
     };
+    s.cancel_url = body.cancel_url === undefined ? existing?.cancel_url ?? null : domain.storedCancelUrl(v.url(body.cancel_url, 'Cancellation page'), s.service);
+    if (!s.trial_end) s.trial_price = null;
     if (s.cancel_at && s.cancel_at < today() && !existing) throw bad('Cancel date is in the past. Add it as cancelled instead.', { field: 'cancel_at' });
     const dateChanged = !existing || existing.next_payment !== s.next_payment || existing.interval_unit !== s.interval_unit;
     s.billing_day = dateChanged ? Number(s.next_payment.slice(8, 10)) : existing.billing_day;
+    // April 30 can be the 31st in a short month, which the date alone doesn't say. One that doesn't fit the date is left over from another.
+    const day = Number(body.billing_day);
+    if (dateChanged && Number.isInteger(day) && day > s.billing_day && day <= 31 && D.addMonths(s.next_payment, 0, day) === s.next_payment) s.billing_day = day;
     // A date typed in the past for an automatic renewal means "it renews on this
     // day each cycle": move it to the next one without inventing payment history.
     if (dateChanged && s.auto_renew && s.interval_unit !== 'once') {
@@ -319,17 +356,23 @@ export function createApp({
   r.get('/api/subscriptions', ({ user }) => {
     domain.rollForward(db, user.id, today());
     return { subscriptions: domain.listSubscriptions(db, user.id, today()), currency: user.main_currency };
-  });
+  }, { readKey: true });
 
   r.post('/api/subscriptions', ({ user, body }) => {
-    const s = readSub(body, user.id);
+    const s = readSub(body, user);
     if (body.status === 'cancelled') {
       s.status = 'cancelled';
       s.cancelled_at = v.date(body.cancelled_at, 'Cancelled on') || today();
     }
+    const sharing = readShares(body, user, s.price);
+    s.split = sharing?.split ?? null;
     const cols = Object.keys(s);
-    const { lastInsertRowid } = db.prepare(`INSERT INTO subscriptions (user_id, ${cols.join(', ')}) VALUES (?, ${cols.map(() => '?').join(', ')})`)
-      .run(user.id, ...cols.map((c) => s[c]));
+    const { lastInsertRowid } = transaction(db, () => {
+      const added = db.prepare(`INSERT INTO subscriptions (user_id, ${cols.join(', ')}) VALUES (?, ${cols.map(() => '?').join(', ')})`)
+        .run(user.id, ...cols.map((c) => s[c]));
+      if (sharing) saveShares(db, Number(added.lastInsertRowid), sharing.shares);
+      return added;
+    });
     domain.rollForward(db, user.id, today());
     return { subscription: subOut(Number(lastInsertRowid), user) };
   });
@@ -344,13 +387,17 @@ export function createApp({
     s.price_history = db.prepare('SELECT old_price, new_price, changed_on FROM price_changes WHERE subscription_id = ? ORDER BY changed_on DESC, id DESC').all(s.id).map(plain);
     s.total_paid = domain.round2(db.prepare('SELECT COALESCE(SUM(amount), 0) AS t FROM payments WHERE subscription_id = ?').get(s.id).t);
     return { subscription: s };
-  });
+  }, { readKey: true });
 
   r.put('/api/subscriptions/:id', ({ user, params, body }) => {
     const existing = getSub(params.id, user.id);
-    const s = readSub(body, user.id, existing);
+    const s = readSub(body, user, existing);
+    const sharing = readShares(body, user, s.price);
+    if (sharing) s.split = sharing.split;
     transaction(db, () => {
-      if (s.price !== existing.price) {
+      if (sharing) saveShares(db, existing.id, sharing.shares);
+      // Until the trial ends nobody has paid the later price, so correcting it isn't a price change.
+      if (s.price !== existing.price && !domain.onTrialPrice(s, today())) {
         db.prepare('INSERT INTO price_changes (subscription_id, old_price, new_price, changed_on) VALUES (?, ?, ?, ?)').run(existing.id, existing.price, s.price, today());
       }
       const cols = Object.keys(s);
@@ -372,7 +419,7 @@ export function createApp({
     getSub(params.id, user.id);
     domain.rollForward(db, user.id, today());
     const s = getSub(params.id, user.id);
-    if (s.status !== 'active') throw bad('This subscription is cancelled');
+    if (s.status !== 'active') throw bad(`This subscription is ${s.status}`);
     if (s.interval_unit === 'once' && domain.isPaidOnce(db, s)) throw bad('This purchase is already paid');
     domain.markPaid(db, s, today());
     return { subscription: subOut(s.id, user) };
@@ -392,9 +439,33 @@ export function createApp({
         // Cancelling with an earlier date undoes renewals logged after it.
         const undone = db.prepare('SELECT MIN(paid_on) AS first FROM payments WHERE subscription_id = ? AND paid_on > ?').get(s.id, on).first;
         db.prepare('DELETE FROM payments WHERE subscription_id = ? AND paid_on > ?').run(s.id, on);
-        db.prepare(`UPDATE subscriptions SET status = 'cancelled', cancelled_at = ?, cancel_at = NULL, next_payment = COALESCE(?, next_payment), updated_at = datetime('now') WHERE id = ?`).run(on, undone, s.id);
+        db.prepare(`UPDATE subscriptions SET status = 'cancelled', cancelled_at = ?, cancel_at = NULL, paused_at = NULL, resume_at = NULL, next_payment = COALESCE(?, next_payment), updated_at = datetime('now') WHERE id = ?`).run(on, undone, s.id);
       });
     }
+    return { subscription: subOut(s.id, user) };
+  });
+
+  // Pausing something already paused changes its resume date.
+  r.post('/api/subscriptions/:id/pause', ({ user, params, body }) => {
+    const resumeAt = v.date(body.resume_at, 'Resume date');
+    if (resumeAt && resumeAt <= today()) throw bad('The resume date must be in the future', { field: 'resume_at' });
+    getSub(params.id, user.id);
+    // Log automatic renewals that were already due, so pausing doesn't drop them.
+    domain.rollForward(db, user.id, today());
+    const s = getSub(params.id, user.id);
+    if (s.status === 'cancelled') throw bad('This subscription is cancelled');
+    if (s.interval_unit === 'once') throw bad('A one-time purchase can’t be paused');
+    db.prepare(`UPDATE subscriptions SET status = 'paused', paused_at = ?, resume_at = ?, updated_at = datetime('now') WHERE id = ?`)
+      .run(s.status === 'paused' ? s.paused_at : today(), resumeAt, s.id);
+    return { subscription: subOut(s.id, user) };
+  });
+
+  r.post('/api/subscriptions/:id/resume', ({ user, params }) => {
+    getSub(params.id, user.id);
+    domain.rollForward(db, user.id, today());
+    const s = getSub(params.id, user.id);
+    if (s.status === 'cancelled') throw bad('This subscription is cancelled');
+    if (s.status === 'paused') domain.resume(db, s, today());
     return { subscription: subOut(s.id, user) };
   });
 
@@ -406,7 +477,7 @@ export function createApp({
       while (next < today() && guard++ < 5000) next = D.nextCycle(next, s.interval_unit, s.interval_count, s.billing_day);
     }
     const billingDay = body.next_payment ? Number(next.slice(8, 10)) : s.billing_day;
-    db.prepare(`UPDATE subscriptions SET status = 'active', cancelled_at = NULL, cancel_at = NULL, next_payment = ?, billing_day = ?, updated_at = datetime('now') WHERE id = ?`).run(next, billingDay, s.id);
+    db.prepare(`UPDATE subscriptions SET status = 'active', cancelled_at = NULL, cancel_at = NULL, paused_at = NULL, resume_at = NULL, next_payment = ?, billing_day = ?, updated_at = datetime('now') WHERE id = ?`).run(next, billingDay, s.id);
     return { subscription: subOut(s.id, user) };
   });
 
@@ -446,18 +517,19 @@ export function createApp({
   });
 
   // ---------- views ----------
-  r.get('/api/dashboard', ({ user }) => domain.dashboard(db, user, today()));
-  r.get('/api/stats', ({ user }) => domain.stats(db, user, today()));
+  r.get('/api/summary', ({ user, query }) => domain.summary(db, user, today(), v.num(query.get('limit'), 'Limit', { min: 1, max: 12, integer: true }) ?? 5), { readKey: true });
+  r.get('/api/dashboard', ({ user }) => domain.dashboard(db, user, today()), { readKey: true });
+  r.get('/api/stats', ({ user }) => domain.stats(db, user, today()), { readKey: true });
   r.get('/api/calendar', ({ user, query }) => {
     const month = query.get('month') || today().slice(0, 7);
     if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) throw bad('Month must look like 2026-01');
     return domain.calendar(db, user, month, today());
-  });
+  }, { readKey: true });
 
   // ---------- lists: categories, payment methods, members ----------
   const listRoutes = (base, table, { withColor = false } = {}) => {
     r.get(base, ({ user }) => ({
-      items: db.prepare(`SELECT t.*, (SELECT COUNT(*) FROM subscriptions s WHERE s.${table === 'members' ? 'member_id' : table === 'categories' ? 'category_id' : 'payment_method_id'} = t.id) AS used
+      items: db.prepare(`SELECT t.*, (SELECT COUNT(*) FROM subscriptions s WHERE ${table === 'members' ? 's.member_id = t.id OR s.id IN (SELECT subscription_id FROM subscription_shares WHERE member_id = t.id)' : table === 'categories' ? 's.category_id = t.id' : 's.payment_method_id = t.id'}) AS used
         FROM ${table} t WHERE t.user_id = ? ORDER BY t.sort, t.name COLLATE NOCASE`).all(user.id).map(plain),
     }));
     r.post(base, ({ user, body }) => {
@@ -477,7 +549,10 @@ export function createApp({
     });
     r.delete(`${base}/:id`, ({ user, params }) => {
       const id = owned(table, params.id, user.id);
-      db.prepare(`DELETE FROM ${table} WHERE id = ?`).run(id);
+      transaction(db, () => {
+        db.prepare(`DELETE FROM ${table} WHERE id = ?`).run(id);
+        if (table === 'members') settleShares(db, user.id);
+      });
       return { ok: true };
     });
   };
@@ -539,6 +614,13 @@ export function createApp({
     const theme = ['system', 'light', 'dark'].includes(body.theme) ? body.theme : user.theme;
     const budget = body.budget === undefined ? user.budget : v.num(body.budget, 'Budget', { min: 0, max: 1e9 });
     const main = body.main_currency ? v.currencyCode(body.main_currency, 'Main currency') : user.main_currency;
+    const remindHour = body.remind_hour === undefined ? user.remind_hour : v.num(body.remind_hour, 'Send at', { min: 0, max: 23, integer: true });
+    const defaultNotify = body.default_notify === undefined ? user.default_notify : v.bool(body.default_notify) ? 1 : 0;
+    const defaultDays = body.default_reminder_days === undefined ? user.default_reminder_days : v.reminderDays(body.default_reminder_days, 'Reminder days').join(',');
+    const budgetAlert = body.budget_alert === undefined ? user.budget_alert : v.bool(body.budget_alert) ? 1 : 0;
+    const myShare = body.show_my_share === undefined ? user.show_my_share : v.bool(body.show_my_share) ? 1 : 0;
+    // A different budget, or turning the alert back on, is a fresh start.
+    const alerted = budgetAlert && user.budget_alert && (budget || null) === user.budget ? user.budget_alerted : 0;
     transaction(db, () => {
       if (main !== user.main_currency) {
         ensureCurrency(user.id, main);
@@ -547,7 +629,8 @@ export function createApp({
         db.prepare('UPDATE currencies SET rate = rate / ? WHERE user_id = ?').run(pivot, user.id);
         db.prepare('UPDATE currencies SET rate = 1 WHERE user_id = ? AND code = ?').run(user.id, main);
       }
-      db.prepare('UPDATE users SET theme = ?, budget = ?, main_currency = ? WHERE id = ?').run(theme, budget || null, main, user.id);
+      db.prepare(`UPDATE users SET theme = ?, budget = ?, main_currency = ?, remind_hour = ?, default_notify = ?, default_reminder_days = ?,
+        budget_alert = ?, budget_alerted = ?, show_my_share = ? WHERE id = ?`).run(theme, budget || null, main, remindHour, defaultNotify, defaultDays, budgetAlert, alerted, myShare, user.id);
     });
     return { user: userOut(plain(db.prepare('SELECT * FROM users WHERE id = ?').get(user.id))) };
   });
@@ -559,15 +642,18 @@ export function createApp({
     return { ok: true };
   }, { demoBlocked: true });
 
-  r.post('/api/settings/api-key', ({ user }) => {
-    const key = `tly_${auth.randomToken(24)}`;
-    db.prepare('UPDATE users SET api_key_hash = ? WHERE id = ?').run(auth.sha256(key), user.id);
-    return { api_key: key };
-  }, { demoBlocked: true });
-  r.delete('/api/settings/api-key', ({ user }) => {
-    db.prepare('UPDATE users SET api_key_hash = NULL WHERE id = ?').run(user.id);
-    return { ok: true };
-  });
+  // The read-only key opens only the routes marked readKey: what you spend, never settings, exports or changes.
+  for (const [path, column, prefix] of [['api-key', 'api_key_hash', 'tly_'], ['read-key', 'read_key_hash', 'tlyr_']]) {
+    r.post(`/api/settings/${path}`, ({ user }) => {
+      const key = `${prefix}${auth.randomToken(24)}`;
+      db.prepare(`UPDATE users SET ${column} = ? WHERE id = ?`).run(auth.sha256(key), user.id);
+      return { api_key: key };
+    }, { demoBlocked: true });
+    r.delete(`/api/settings/${path}`, ({ user }) => {
+      db.prepare(`UPDATE users SET ${column} = NULL WHERE id = ?`).run(user.id);
+      return { ok: true };
+    });
+  }
 
   r.get('/api/settings/calendar-feed', ({ user }) => ({ token: user.calendar_token }));
   r.post('/api/settings/calendar-feed', ({ user }) => {
@@ -643,6 +729,12 @@ export function createApp({
   r.post('/api/import/csv', async ({ user, req }) => {
     const buf = await readBody(req, 5_000_000);
     return importCsv(db, user, buf.toString('utf8'), { ensureCurrency, today: today() });
+  }, { raw: true, demoBlocked: true });
+  // Only reads the file: suggestions come back for the person to confirm, and nothing is kept.
+  r.post('/api/statement', async ({ user, req, query }) => {
+    const buf = await readBody(req, 5_000_000);
+    const subs = domain.listSubscriptions(db, user.id, today());
+    return readStatement(buf, { choice: Object.fromEntries(query), today: today(), currency: user.main_currency, subs });
   }, { raw: true, demoBlocked: true });
   r.post('/api/import/wallos', async ({ user, req, query }) => {
     const buf = await readBody(req, 100_000_000);
@@ -731,7 +823,8 @@ export function createApp({
 
     let user = null;
     const bearer = /^Bearer\s+(.+)$/i.exec(req.headers.authorization || '')?.[1];
-    if (bearer) user = auth.userFromApiKey(db, bearer.trim());
+    let readOnly = false;
+    if (bearer) ({ user, readOnly } = auth.userFromApiKey(db, bearer.trim()) ?? { user: null, readOnly: false });
     else user = auth.userFromSession(db, parseCookies(req.headers.cookie)[COOKIE]);
 
     // Browsers can't add custom headers to cross-site form posts, so requiring
@@ -739,7 +832,10 @@ export function createApp({
     if (req.method !== 'GET' && !bearer && req.headers['x-tally'] !== '1') {
       return send(res, 403, { error: 'Missing request header' });
     }
+    // Whose data this is, so the browser never shows what it saved for one person to another.
+    if (user && !bearer) res.setHeader('X-Tally-User', String(user.id));
     if (!route.opts.public && !user) return send(res, 401, { error: 'Please sign in' });
+    if (readOnly && !route.opts.readKey) return send(res, 403, { error: 'This key is read-only and can’t be used here' });
     if (route.opts.demoBlocked && isDemoUser(user)) return send(res, 403, { error: 'That’s turned off in the demo.' });
 
     const body = route.opts.raw || req.method === 'GET' ? {} : await readJson(req, 20_000_000);

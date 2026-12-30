@@ -191,3 +191,40 @@ test('the installed app starts from nothing but what’s saved', async () => {
   assert.ok((await savedUrls(page)).includes('/api/dashboard'));
   await page.context().close();
 });
+
+test('signing in never falls back to the person before', async () => {
+  const page = await app.newPage();
+  await page.goto(app.server.base); // stays on the sign-in screen while Ann signs in and out of sight
+  const other = await page.context().newPage();
+  await other.goto(app.server.base);
+  await signIn(other, 'ann');
+  await allSaved(other);
+  await page.route('**/api/me', (r) => r.abort());
+  await page.getByLabel('Username').fill('ben');
+  await page.getByLabel('Password', { exact: true }).fill('password123');
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  await page.getByText('Can’t reach Tally').waitFor();
+  assert.equal(await page.locator('.topbar').count(), 0);
+  await page.unroute('**/api/me');
+  await page.getByRole('button', { name: 'Retry' }).click();
+  await page.locator('.topbar').waitFor();
+  await go(page, 'subscriptions');
+  await page.getByRole('button', { name: /Gym of ben/ }).waitFor();
+  assert.equal(await page.getByText('Gym of ann').count(), 0);
+  await page.context().close();
+});
+
+test('a copy read before a sign-out isn’t shown after it', async () => {
+  const page = await open('cat');
+  await allSaved(page);
+  let fail;
+  await page.route(/\/api\/subscriptions\/\d+$/, async (r) => { await new Promise((ok) => { fail = ok; }); await r.abort(); });
+  await go(page, 'subscriptions');
+  await page.getByRole('button', { name: /Gym of cat/ }).click();
+  await page.waitForTimeout(300);
+  await page.evaluate(async () => (await import('/js/offline.js')).forget());
+  fail();
+  await page.getByText('Can’t reach Tally').first().waitFor();
+  assert.equal(await page.getByRole('dialog').count(), 0);
+  await page.context().close();
+});

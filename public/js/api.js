@@ -79,9 +79,13 @@ async function request(method, url, body, { raw = false, signal } = {}) {
 
 async function get(url) {
   // Kept answers, plus a subscription's details, which can come from the saved list.
+  const started = epoch();
+  const user = me;
   const copy = canSave && (keeps(url) || /^\/api\/subscriptions\/\d+$/.test(url)) ? await saved(url, me) : null;
   if (!copy) return request('GET', url).catch(unreached);
   const useCopy = () => {
+    // Signed out in another tab while this was waiting: the copy in hand is no longer ours to show.
+    if (epoch() !== started || me !== user) return unreached(new Unreachable());
     connection.since = Math.min(connection.since ?? Infinity, copy.at);
     setOffline(true);
     return copy.data;

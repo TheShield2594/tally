@@ -2,40 +2,56 @@
 import { h, icon, avatar, badge, money, fmtDate, cycleLabel, field, select, openDialog, toast, mount, enable } from './ui.js';
 import { api } from './api.js';
 
-const key = (s) => [s.name, s.price, s.interval_unit, s.first_seen].join('|');
+const key = (s) => [s.name, s.price, s.currency, s.interval_unit, s.first_seen].join('|');
 
 /** Resolves to how many subscriptions were added. */
 export function reviewStatement(ctx, file, first) {
   const currency = ctx.user.main_currency;
   let result = first;
-  const choice = {};
+  let choice = {};
+  let applied = {}; // the choices behind the result on screen
+  let added = 0;
+  let adding = false;
+  const done = new Set();
   const picked = new Map(); // choices survive a change of columns
 
-  return openDialog((close) => {
+  const build = (close) => {
     const columns = h('div');
     const found = h('div', { class: 'stack-sm' });
     const status = h('p', { class: 'muted', role: 'status' });
     const add = h('button', { type: 'submit', class: 'btn btn-primary' });
     let latest = 0;
+    let reading = false;
 
+    const canAdd = (s) => !s.tracked?.same_plan && !done.has(key(s));
     const isOn = (s) => picked.get(key(s)) ?? (!!s.service && !s.tracked && !s.stopped);
-    const chosen = () => result.suggestions.filter((s) => !s.tracked && isOn(s));
+    const chosen = () => result.suggestions.filter((s) => canAdd(s) && isOn(s));
     const syncAdd = () => {
       const n = chosen().length;
       add.textContent = n ? `Add ${n} subscription${n === 1 ? '' : 's'}` : 'Add';
-      add.disabled = !n;
+      add.disabled = !n || reading || adding;
     };
 
     // Reading the file again with other columns; only the newest answer is shown.
     const reread = async (name, value) => {
-      choice[name] = value;
+      if (adding) { drawColumns(); return; }
+      choice = { ...choice, [name]: value };
+      const asked = choice;
       const ticket = ++latest;
+      reading = true;
+      syncAdd();
       try {
-        const res = await api.upload(`/api/statement?${new URLSearchParams(choice)}`, file);
+        const res = await api.upload(`/api/statement?${new URLSearchParams(asked)}`, file);
         if (ticket !== latest) return;
         result = res;
-        draw();
-      } catch (err) { if (ticket === latest) toast(err.message, 'error'); }
+        applied = asked;
+      } catch (err) {
+        if (ticket !== latest) return;
+        choice = applied; // back to what's on screen
+        toast(err.message, 'error');
+      }
+      reading = false;
+      draw();
     };
 
     const drawColumns = () => {
@@ -59,16 +75,16 @@ export function reviewStatement(ctx, file, first) {
       const what = [avatar({ ...s, color: 'blue' }),
         h('span', { class: 'row-main' },
           h('span', { class: 'row-title' }, h('strong', { class: 'row-name' }, s.name),
-            s.tracked ? badge(s.tracked.status === 'cancelled' ? 'Tracked, cancelled' : 'Already tracked', 'saved', 'check') : s.stopped ? badge('Looks stopped', 'neutral') : null),
+            done.has(key(s)) ? badge('Added', 'saved', 'check') : s.tracked ? badge(!s.tracked.same_plan ? `You track ${s.tracked.name}` : s.tracked.status === 'cancelled' ? 'Tracked, cancelled' : 'Already tracked', s.tracked.same_plan ? 'saved' : 'neutral', s.tracked.same_plan && 'check') : s.stopped ? badge('Looks stopped', 'neutral') : null),
           h('span', { class: 'row-meta' }, text), h('span', { class: 'row-meta' }, s.description)),
         h('span', { class: 'row-amount' }, h('strong', money(s.price, s.currency)))];
-      if (s.tracked) return h('li', { class: 'found' }, h('span', { class: 'found-row' }, what));
+      if (!canAdd(s)) return h('li', { class: 'found' }, h('span', { class: 'found-row' }, what));
       const box = h('input', { type: 'checkbox', checked: isOn(s), 'aria-label': `${s.name}, ${money(s.price, s.currency)}, ${text}`, onchange: () => { picked.set(key(s), box.checked); syncAdd(); } });
       return h('li', { class: 'found' }, h('label', { class: 'found-row' }, box, what));
     };
 
     const draw = () => {
-      const fresh = result.suggestions.filter((s) => !s.tracked).length;
+      const fresh = result.suggestions.filter((s) => !s.tracked && !done.has(key(s))).length;
       status.textContent = `${result.rows} rows read, ${result.payments} of them spending${result.skipped ? `, ${result.skipped} not understood` : ''}. `
         + (fresh ? `${fresh} possible subscription${fresh === 1 ? '' : 's'} you don’t track yet.` : 'No new subscriptions found.');
       drawColumns();
@@ -79,24 +95,26 @@ export function reviewStatement(ctx, file, first) {
     };
 
     const form = h('form', { class: 'dialog-body form' },
-      h('header', { class: 'dialog-head' }, h('h2', 'Subscriptions in your statement'), h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Close', onclick: () => close(0) }, icon('x'))),
+      h('header', { class: 'dialog-head' }, h('h2', 'Subscriptions in your statement'), h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Close', onclick: () => adding || close() }, icon('x'))),
       status, columns, found,
       h('p', { class: 'muted small' }, 'Tick the ones to add; you can edit them afterwards. Nothing else from the file is kept.'),
-      h('div', { class: 'dialog-actions' }, h('button', { type: 'button', class: 'btn btn-ghost', onclick: () => close(0) }, 'Cancel'), add));
+      h('div', { class: 'dialog-actions' }, h('button', { type: 'button', class: 'btn btn-ghost', onclick: () => adding || close() }, 'Cancel'), add));
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
-      add.disabled = true;
-      let added = 0;
+      if (reading || adding) return;
+      adding = true;
+      syncAdd();
       try {
         for (const s of chosen()) {
           await api.post('/api/subscriptions', { name: s.name, service: s.service, price: s.price, currency: s.currency || currency, interval_unit: s.interval_unit, interval_count: s.interval_count, next_payment: s.next_payment });
           // Marked as it goes, so trying again after an error doesn't add it twice.
-          s.tracked = { name: s.name, status: 'active' };
+          done.add(key(s));
           added++;
         }
-        close(added);
+        close();
       } catch (err) {
         toast(err.message, 'error');
+        adding = false;
         draw();
         enable(add);
         syncAdd();
@@ -104,5 +122,7 @@ export function reviewStatement(ctx, file, first) {
     });
     draw();
     return form;
-  }, { className: 'dialog-wide', label: 'Subscriptions in your statement' });
+  };
+  // However it's closed, what was added stays added.
+  return openDialog(build, { className: 'dialog-wide', label: 'Subscriptions in your statement', canDismiss: () => !adding }).then(() => added);
 }

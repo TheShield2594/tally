@@ -133,3 +133,37 @@ test('uploading suggests, marks what’s tracked, and keeps nothing', async () =
     assert.equal((await c.post('/api/statement', '', { raw: true })).status, 400);
   } finally { await srv.close(); }
 });
+
+test('long or oddly spaced text can’t stall the reader', () => {
+  const started = performance.now();
+  for (const s of [`1${' '.repeat(100_000)}!`, `1${' 1'.repeat(50_000)}!`, `1${'\u00a0'.repeat(5000)}x`]) assert.equal(readAmount(s), null);
+  read(`Date,Description,Amount\n2026-06-03,1${' '.repeat(50_000)}!,-5.00\n`);
+  assert.ok(performance.now() - started < 1000);
+  assert.equal(readAmount('1  234,56\u00a0€', ','), 1234.56);
+});
+
+test('commas inside descriptions don’t hide the real separator', () => {
+  const rows = ['04', '05', '06'].map((m) => `2026-${m}-03;Spotify, card, online, ref, Stockholm;-10,99`);
+  assert.deepEqual(brief(read(`Date;Description;Amount\n${rows.join('\n')}\n`)), [['Spotify', 10.99, 'month', 1, '2026-07-03']]);
+});
+
+test('each currency has its own schedule', () => {
+  const rows = ['04', '05', '06'].flatMap((m) => [`2026-${m}-01,SPOTIFY,-10.00,USD`, `2026-${m}-15,SPOTIFY,-10.00,EUR`]);
+  const r = read(`Date,Description,Amount,Currency\n${rows.join('\n')}\n`);
+  assert.deepEqual(r.suggestions.map((s) => [s.currency, s.interval_unit, s.interval_count]).sort(), [['EUR', 'month', 1], ['USD', 'month', 1]]);
+});
+
+test('refunds in a debit column aren’t spending', () => {
+  const rows = ['04', '05', '06'].flatMap((m) => [`2026-${m}-01,GYM HALL,10.00,`, `2026-${m}-09,SHOE SHOP,-10.00,`]);
+  const text = `Date,Description,Debit,Credit\n${rows.join('\n')}\n2026-06-10,PAY,,99.00\n`;
+  const r = read(text);
+  assert.deepEqual([r.mapping.signed, r.mapping.spending, brief(r).map((s) => s[0])], [true, 'positive', ['Gym Hall']]);
+  assert.deepEqual(brief(read(text, { choice: { spending: 'negative' } })).map((s) => s[0]), ['Shoe Shop']);
+});
+
+test('tracking one plan doesn’t hide another from the same company', () => {
+  const rows = ['04', '05', '06'].flatMap((m) => [`2026-${m}-02,APPLE.COM/BILL,-0.99`, `2026-${m}-09,APPLE.COM/BILL,-10.99`]);
+  const subs = [{ id: 1, name: 'Apple', status: 'active', price: 0.99, currency: 'USD', interval_unit: 'month', interval_count: 1 }];
+  const r = read(`Date,Description,Amount\n${rows.join('\n')}\n`, { subs });
+  assert.deepEqual(r.suggestions.map((s) => [s.price, s.tracked.same_plan]), [[0.99, true], [10.99, false]]);
+});

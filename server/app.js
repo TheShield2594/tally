@@ -8,7 +8,7 @@ import * as auth from './lib/auth.js';
 import * as D from './lib/dates.js';
 import { getService } from '../public/js/services.js';
 import * as domain from './lib/domain.js';
-import { saveShares } from './lib/shares.js';
+import { saveShares, settleShares } from './lib/shares.js';
 import * as v from './lib/validate.js';
 import { CHANNEL_TYPES, redactConfig, deliver, userChannels } from './lib/notify.js';
 import { exportJson, exportCsv, importJson, importWallos, importCsv } from './lib/transfer.js';
@@ -546,7 +546,10 @@ export function createApp({
     });
     r.delete(`${base}/:id`, ({ user, params }) => {
       const id = owned(table, params.id, user.id);
-      db.prepare(`DELETE FROM ${table} WHERE id = ?`).run(id);
+      transaction(db, () => {
+        db.prepare(`DELETE FROM ${table} WHERE id = ?`).run(id);
+        if (table === 'members') settleShares(db, user.id);
+      });
       return { ok: true };
     });
   };

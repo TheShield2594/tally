@@ -28,7 +28,7 @@ export function exportJson(db, user) {
     if (people.length > 1) {
       const amounts = divide(s.price, people.map((p) => p.weight), s.currency);
       out.split = s.split;
-      out.shares = people.map((p, i) => ({ member: p.name, amount: amounts[i] }));
+      out.shares = people.map((p, i) => ({ member: p.name, amount: amounts[i], weight: p.weight }));
     }
     out.payments = db.prepare('SELECT paid_on, amount, currency FROM payments WHERE subscription_id = ? ORDER BY paid_on').all(s.id).map(plain);
     out.price_changes = db.prepare('SELECT old_price, new_price, changed_on FROM price_changes WHERE subscription_id = ? ORDER BY changed_on').all(s.id).map(plain);
@@ -154,7 +154,8 @@ export function importJson(db, user, data, { ensureCurrency }) {
       });
       if (Array.isArray(raw.shares)) {
         const equal = raw.split === 'equal';
-        const people = raw.shares.filter(Boolean).map((x) => ({ member_id: find.member(x.member), weight: equal ? 1 : Math.max(0, cleanNum(x.amount)) }));
+        // The weight says more than the amount: after someone was removed, "equal" shares needn't be.
+        const people = raw.shares.filter(Boolean).map((x) => ({ member_id: find.member(x.member), weight: x.weight != null ? Math.max(0, cleanNum(x.weight)) : equal ? 1 : Math.max(0, cleanNum(x.amount)) }));
         if (new Set(people.map((p) => p.member_id)).size > 1) {
           saveShares(db, id, people);
           db.prepare('UPDATE subscriptions SET split = ? WHERE id = ?').run(equal ? 'equal' : 'amounts', id);

@@ -166,6 +166,7 @@ export function openForm(ctx, sub = null) {
     for (const name of ['trial_end', 'cancel_at']) form.elements[name].addEventListener('input', syncReminder);
     form.elements.trial_end.addEventListener('input', syncTrial);
 
+    const splitBefore = JSON.stringify(split?.value());
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
       const fd = new FormData(form);
@@ -173,7 +174,10 @@ export function openForm(ctx, sub = null) {
       body.auto_renew = fd.has('auto_renew');
       body.notify = fd.has('notify');
       body.service = picker.value();
-      if (split) Object.assign(body, split.value());
+      // Left alone, a split isn't sent: its shares can be uneven after someone was removed. Set amounts have to match a new price.
+      delete body.split; // the form's own field
+      const sharing = split?.value();
+      if (split && (!sub || JSON.stringify(sharing) !== splitBefore || (sharing.split === 'amounts' && Number(body.price) !== sub.price))) Object.assign(body, sharing);
       if (unitSel.value === 'once') body.interval_count = 1;
       const btn = form.querySelector('[type=submit]');
       btn.disabled = true;

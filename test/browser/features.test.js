@@ -133,3 +133,65 @@ test('reminder settings and the read-only key', async () => {
   await page.getByRole('dialog', { name: 'Your read-only key' }).waitFor();
   await page.context().close();
 });
+
+test('statement: nothing is added twice or from an old reading', async () => {
+  const page = await account();
+  await app.open(page, 'settings/data');
+  const chooser = page.waitForEvent('filechooser');
+  await page.getByRole('button', { name: 'Choose a statement (CSV)' }).click();
+  const rows = ['04', '05', '06'].flatMap((m) => [`2026-${m}-03,NETFLIX.COM,-15.49`, `2026-${m}-07,SPOTIFY,-10.99`, `2026-${m}-09,WATER CO,-20.00`]);
+  await (await chooser).setFiles({ name: 'bank.csv', mimeType: 'text/csv', buffer: Buffer.from(`Date,Description,Amount\n${rows.join('\n')}\n`) });
+  const dialog = page.getByRole('dialog', { name: 'Subscriptions in your statement' });
+  const add = dialog.getByRole('button', { name: /^Add/ });
+  await dialog.getByText('Check how the file is read').click();
+
+  // A reading that fails goes back to the one on screen; until then nothing can be added.
+  let release;
+  await page.route('**/api/statement?*', async (r) => { await new Promise((ok) => { release = ok; }); await r.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"No luck"}' }); });
+  await dialog.getByLabel('Decimals').selectOption(',');
+  await page.waitForTimeout(100);
+  assert.equal(await add.isDisabled(), true);
+  release();
+  await dialog.getByText('No luck').waitFor();
+  assert.equal(await dialog.getByLabel('Decimals').inputValue(), '.');
+  assert.equal(await add.isDisabled(), false);
+
+  // Netflix is added, Spotify fails; ticking another box meanwhile doesn't turn Add back on.
+  let posts = 0;
+  await page.route('**/api/subscriptions', async (r) => {
+    if (r.request().method() !== 'POST') return r.continue();
+    posts++;
+    if (posts === 1) { await new Promise((ok) => { release = ok; }); return r.continue(); }
+    return r.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"Try later"}' });
+  });
+  await add.click();
+  await page.waitForTimeout(100);
+  await dialog.getByRole('checkbox', { name: /Water Co/ }).check();
+  assert.equal(await add.isDisabled(), true);
+  release();
+  await dialog.getByText('Try later').waitFor();
+  await dialog.getByText('Added', { exact: true }).waitFor();
+  await page.unroute('**/api/subscriptions');
+  await page.keyboard.press('Escape');
+  await page.getByText('Added 1 subscription', { exact: true }).waitFor();
+  assert.equal((await page.send('GET', '/api/subscriptions')).subscriptions.length, 1);
+  await page.context().close();
+});
+
+test('editing something else leaves an uneven split alone', async () => {
+  const page = await account();
+  const [sam, kim] = [(await page.send('POST', '/api/members', { name: 'Sam' })).item.id, (await page.send('POST', '/api/members', { name: 'Kim' })).item.id];
+  await page.send('POST', '/api/subscriptions', { name: 'Family', price: 30, currency: 'USD', next_payment: '2026-06-20', split: 'equal', shares: [null, sam, kim].map((member_id) => ({ member_id })) });
+  await page.send('DELETE', `/api/members/${sam}`);
+  await app.open(page, 'subscriptions');
+  await page.getByRole('button', { name: /Family/ }).click();
+  await page.getByRole('dialog', { name: 'Subscription details' }).getByRole('button', { name: 'Edit' }).click();
+  const form = page.getByRole('dialog', { name: 'Edit subscription' });
+  await form.getByText('More options').click();
+  await form.getByLabel('Notes').fill('Shared');
+  await form.getByRole('button', { name: 'Save changes' }).click();
+  await form.waitFor({ state: 'detached' });
+  const [s] = (await page.send('GET', '/api/subscriptions')).subscriptions;
+  assert.deepEqual([s.notes, s.shares.map((x) => x.amount)], ['Shared', [20, 10]]);
+  await page.context().close();
+});

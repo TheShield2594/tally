@@ -157,9 +157,10 @@ async function render({ keepScroll = false } = {}) {
   }
 }
 
-async function boot() {
+/** Start the app. `signedIn` is who just signed in, so nobody else's saved data can stand in for theirs. */
+async function boot(signedIn = null) {
   shell = null;
-  setMe(null);
+  setMe(signedIn);
   clearTimeout(saveTimer);
   mount(app, h('div', { class: 'boot' }, logo(48)));
   try {
@@ -173,7 +174,7 @@ async function boot() {
     saveSoon();
   } catch (err) {
     if (err.status !== 401) {
-      mount(app, h('div', { class: 'boot' }, h('p', err.message), h('button', { class: 'btn btn-ghost', onclick: boot }, 'Retry')));
+      mount(app, h('div', { class: 'boot' }, h('p', err.message), h('button', { class: 'btn btn-ghost', onclick: () => boot(signedIn) }, 'Retry')));
       return;
     }
     ctx.user = null;
@@ -184,10 +185,10 @@ async function boot() {
     try {
       status = await api.get('/api/auth/status');
     } catch (e) {
-      mount(app, h('div', { class: 'boot' }, h('p', e.message), h('button', { class: 'btn btn-ghost', onclick: boot }, 'Retry')));
+      mount(app, h('div', { class: 'boot' }, h('p', e.message), h('button', { class: 'btn btn-ghost', onclick: () => boot() }, 'Retry')));
       return;
     }
-    mount(app, authScreen(status, () => boot()));
+    mount(app, authScreen(status, async (user) => { await forget(); boot(user); }));
   }
 }
 

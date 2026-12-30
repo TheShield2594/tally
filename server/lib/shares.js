@@ -51,3 +51,12 @@ export function saveShares(db, subId, shares) {
   const insert = db.prepare('INSERT INTO subscription_shares (subscription_id, member_id, weight) VALUES (?, ?, ?)');
   for (const s of shares) insert.run(subId, s.member_id, s.weight);
 }
+
+/** After someone is removed: a split with one person left is just a subscription that person pays. */
+export function settleShares(db, userId) {
+  for (const [id, people] of loadShares(db, userId)) {
+    if (people.length > 1) continue;
+    saveShares(db, id, []);
+    db.prepare('UPDATE subscriptions SET split = NULL, member_id = ? WHERE id = ?').run(people[0].member_id, id);
+  }
+}

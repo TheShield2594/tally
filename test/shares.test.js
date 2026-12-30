@@ -105,3 +105,25 @@ test('backups include the shares', async () => {
     ['amounts', [[null, 7.5], ['Sam', 2.5]]],
   ]);
 });
+
+test('uneven equal shares survive a backup, and a free price keeps its proportions', async () => {
+  const s = await add({ price: 12, split: 'equal', shares: three() });
+  const free = await add({ price: 12, shares: [{ member_id: null, amount: 9 }, { member_id: kim, amount: 3 }] });
+  await c.put(`/api/subscriptions/${free.id}`, { ...base, price: 0 });
+  await c.del(`/api/members/${sam}`);
+  const backup = (await c.get('/api/export')).data;
+  await c.del(`/api/subscriptions/${s.id}`);
+  await c.del(`/api/subscriptions/${free.id}`);
+  await c.post('/api/import/tally', backup);
+  const [a, b] = (await c.get('/api/subscriptions')).data.subscriptions;
+  assert.deepEqual([a.split, amounts(a)], ['equal', [8, 4]]);
+  assert.deepEqual(amounts((await c.put(`/api/subscriptions/${b.id}`, { ...base, price: 12 })).data.subscription), [9, 3]);
+});
+
+test('the last person left in a split pays it all, whoever paid before', async () => {
+  const s = await add({ member_id: kim, shares: three().slice(0, 2) });
+  await c.del(`/api/members/${sam}`);
+  const alone = (await c.get(`/api/subscriptions/${s.id}`)).data.subscription;
+  assert.deepEqual([alone.split, alone.member_id, alone.my_share], [null, null, 10]);
+  assert.equal((await c.get('/api/export')).data.subscriptions[0].member, null);
+});

@@ -110,3 +110,10 @@ test('backups and spreadsheets keep the pause', async () => {
   await c.post('/api/import/csv', await get('/api/export.csv'), { raw: true });
   assert.equal((await get('/api/dashboard')).counts.paused, 4);
 });
+
+test('the first full payment after a trial waits for the pause to end', async () => {
+  const s = await add({ trial_end: '2026-06-20', trial_price: 0 });
+  assert.equal(s.full_price_from, '2026-07-17');
+  assert.equal((await post(s.id, 'pause')).data.subscription.full_price_from, null);
+  assert.equal((await post(s.id, 'pause', { resume_at: '2026-08-18' })).data.subscription.full_price_from, '2026-09-17');
+});

@@ -167,7 +167,7 @@ For a widget or dashboard, create a **read-only key** instead: it can read your 
 
 ```bash
 npm run dev     # restarts on changes
-npm test        # 114 tests: billing math, API, permissions, imports, bank statements, services, reminders, email, 2FA, push encryption, demo mode
+npm test        # 122 tests: billing math, API, permissions, imports, bank statements, services, reminders, email, 2FA, push encryption, demo mode
 ```
 
 Accessibility checks run the app in a real browser: [axe](https://github.com/dequelabs/axe-core) scans every screen for WCAG 2.2 A and AA failures, and scripted checks cover keyboard use, focus, announcements and narrow screens. They need Playwright, which is kept in `test/browser` so Tally itself still has no packages to install.

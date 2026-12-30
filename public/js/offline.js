@@ -22,13 +22,15 @@ export const epoch = () => read('tally-data-epoch');
 export const canSave = store;
 export const keeps = (url) => KEEP.test(url);
 
-/** Delete everything that's saved. */
+/** Delete everything that's saved. Returns the new epoch. */
 export async function forget() {
   if (!store) return;
   // First, so an answer still on its way (here or in another tab) isn't saved afterwards.
-  localStorage.setItem('tally-data-epoch', `${Date.now()}-${Math.random()}`);
+  const mine = `${Date.now()}-${Math.random()}`;
+  localStorage.setItem('tally-data-epoch', mine);
   localStorage.removeItem('tally-data-user');
   await caches.delete(NAME).catch(() => {});
+  return mine;
 }
 
 /** Save an answer. `started` is the epoch from when it was asked for. */
@@ -37,8 +39,8 @@ export async function save(url, user, data, started) {
   try {
     const owner = read('tally-data-user');
     if (owner && owner !== user) {
-      await forget();
-      started = epoch();
+      started = await forget();
+      if (epoch() !== started) return; // deleted again meanwhile, by a sign-out in another tab
     }
     localStorage.setItem('tally-data-user', user);
     const cache = await caches.open(NAME);

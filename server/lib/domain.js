@@ -34,10 +34,12 @@ export const onTrialPrice = (sub, date) => sub.trial_price != null && !!sub.tria
 /** What a payment on `date` costs. */
 export const priceOn = (sub, date) => (onTrialPrice(sub, date) ? sub.trial_price : sub.price);
 
-/** The first payment at the full price, or null if it's cancelled before that. */
+/** The first payment at the full price, or null if it's cancelled before that or paused with no end. */
 export function firstFullPayment(sub) {
   if (!sub.trial_end || !sub.next_payment) return null;
-  const [first] = D.occurrences(sub.next_payment, sub.interval_unit, sub.interval_count, sub.billing_day, sub.trial_end, '9999-12-31', 1);
+  const paused = sub.status === 'paused';
+  if (paused && !sub.resume_at) return null;
+  const [first] = D.occurrences(paused ? paymentAfterPause(sub, sub.resume_at) : sub.next_payment, sub.interval_unit, sub.interval_count, sub.billing_day, sub.trial_end, '9999-12-31', 1);
   return first && !(sub.cancel_at && sub.cancel_at <= first) ? first : null;
 }
 

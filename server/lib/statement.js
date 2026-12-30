@@ -27,12 +27,16 @@ const mostCommon = (list) => {
 /** The separator that splits the first lines into the most columns, most consistently. */
 function splitRows(text) {
   const head = text.split(/\r?\n/).slice(0, 40).join('\n');
-  let best = [',', 0];
+  let best = [',', 0, false];
   for (const sep of [',', ';', '\t', '|']) {
-    const widths = parseCsv(head, sep).map((r) => r.length);
+    const rows = parseCsv(head, sep);
+    const widths = rows.map((r) => r.length);
     const [width, count] = mostCommon(widths.filter((w) => w > 1));
     const score = width ? (count / widths.length) * (width - 1) : 0;
-    if (score > best[1]) best = [sep, score];
+    // The right one splits the header like the lines under it. Commas inside descriptions don't.
+    const first = rows.findIndex(looksLikeData);
+    const fits = first > 0 && rows[first - 1].length > 1 && Math.abs(rows[first - 1].length - rows[first].length) <= 1;
+    if (score > 0 && (fits === best[2] ? score > best[1] : fits)) best = [sep, score, fits];
   }
   return parseCsv(text, best[0]);
 }
@@ -83,15 +87,22 @@ function dateOrder(values, fallback) {
 // Digits and separators, with whatever sign, currency or DR/CR mark the bank puts around them.
 const AMOUNT = /^[-+−(]?\s*(?:[A-Z]{3}|\p{Sc}|[A-Z]{1,2}\p{Sc})?\s*[-+−]?\s*(\d[\d.,'’\s]*)\s*(?:[A-Z]{3}|\p{Sc})?\s*\)?\s*([-−]|CR|DR)?$/iu;
 
+/** The parts of an amount, or null. Spaces are collapsed and long text is ruled out first: the pattern is slow on both. */
+function matchAmount(value) {
+  const s = String(value ?? '').replace(/\s+/g, ' ').trim();
+  const m = s.length <= 40 ? AMOUNT.exec(s) : null;
+  return m && { s, digits: m[1].trim(), mark: m[2] ?? '' };
+}
+
 /** Read an amount, given the column's decimal mark. Null when it isn't one. */
 export function readAmount(value, decimal = '.') {
-  const s = String(value ?? '').replace(/[\u00a0\u202f]/g, ' ').trim();
-  const m = AMOUNT.exec(s);
+  const m = matchAmount(value);
   if (!m) return null;
-  const digits = m[1].replace(decimal === ',' ? /[.'’\s]/g : /[,'’\s]/g, '').replace(',', '.');
+  const { s, mark } = m;
+  const digits = m.digits.replace(decimal === ',' ? /[.'’\s]/g : /[,'’\s]/g, '').replace(',', '.');
   const n = Number(digits);
   if (!Number.isFinite(n)) return null;
-  const negative = /^[-−(]|^\D*[-−]\s*\d/.test(s) || /[-−)]$/.test(s) || /dr$/i.test(m[2] ?? '');
+  const negative = /^[-−(]|^\D*[-−]\s*\d/.test(s) || /[-−)]$/.test(s) || /dr$/i.test(mark);
   return negative ? -n : n;
 }
 
@@ -99,7 +110,7 @@ function decimalMark(values) {
   let comma = 0;
   let dot = 0;
   for (const v of values) {
-    const digits = AMOUNT.exec(String(v).replace(/[\u00a0\u202f]/g, ' ').trim())?.[1].trim();
+    const digits = matchAmount(v)?.digits;
     const last = digits && /([.,])(\d+)$/.exec(digits);
     if (!last) continue;
     const both = digits.includes('.') && digits.includes(',');
@@ -157,9 +168,13 @@ function guessColumns(header, rows) {
   };
 }
 
+/** Whether a row has a date and an amount. */
+function looksLikeData(r) {
+  return r.some((c) => readDate(c, 'dmy') || readDate(c, 'mdy')) && r.some((c) => readAmount(c) !== null && !readDate(c));
+}
+
 /** The header row and the transactions under it. Some banks put account details above the header. */
 function findTable(all) {
-  const looksLikeData = (r) => r.some((c) => readDate(c, 'dmy') || readDate(c, 'mdy')) && r.some((c) => readAmount(c) !== null && !readDate(c));
   const first = all.findIndex((r) => r.length > 1 && looksLikeData(r));
   if (first < 0) throw bad('No transactions found in that file. It needs columns for the date, description and amount.');
   const above = all[first - 1];
@@ -244,10 +259,15 @@ function byAmount(payments) {
   return runs;
 }
 
-/** An existing subscription this looks like. */
+/** An existing subscription this looks like, and whether it's the same plan or only the same company. */
 function findTracked(suggestion, key, subs) {
   const has = (a, b) => a.length > 2 && ` ${b} `.includes(` ${a} `);
-  return subs.find((s) => (suggestion.service && s.service === suggestion.service) || has(norm(s.name), norm(suggestion.name)) || has(norm(suggestion.name), norm(s.name)) || has(norm(s.name), key)) ?? null;
+  const same = subs.filter((s) => (suggestion.service && s.service === suggestion.service) || has(norm(s.name), norm(suggestion.name)) || has(norm(suggestion.name), norm(s.name)) || has(norm(s.name), key));
+  const samePlan = (s) => s.currency === suggestion.currency && s.interval_unit === suggestion.interval_unit && s.interval_count === suggestion.interval_count
+    && Math.abs(s.price - suggestion.price) <= Math.max(s.price * 0.25, 0.5);
+  const plan = same.filter(samePlan).sort((a, b) => Math.abs(a.price - suggestion.price) - Math.abs(b.price - suggestion.price))[0];
+  const found = plan ?? same[0];
+  return found ? { id: found.id, name: found.name, status: found.status, same_plan: !!plan } : null;
 }
 
 export function findSubscriptions(payments, { today, subs = [] }) {
@@ -256,8 +276,9 @@ export function findSubscriptions(payments, { today, subs = [] }) {
     const service = findService(p.description);
     const key = service ? `service:${service.id}` : merchantKey(p.description);
     if (!key) continue;
-    if (!groups.has(key)) groups.set(key, { key, service, payments: [] });
-    groups.get(key).payments.push(p);
+    const group = `${key}|${p.currency}`;
+    if (!groups.has(group)) groups.set(group, { key, service, payments: [] });
+    groups.get(group).payments.push(p);
   }
   const lastSeen = payments.reduce((a, p) => (p.date > a ? p.date : a), '');
   const out = [];
@@ -276,8 +297,7 @@ export function findSubscriptions(payments, { today, subs = [] }) {
         // The next one should already be in the file, and isn't.
         stopped: D.diffDays(last.date, lastSeen) > cycle.days + cycle.slack + 5,
       };
-      const tracked = findTracked(s, key, subs);
-      s.tracked = tracked && { id: tracked.id, name: tracked.name, status: tracked.status };
+      s.tracked = findTracked(s, key, subs);
       out.push(s);
     }
   }
@@ -302,7 +322,7 @@ export function readStatement(buf, { choice = {}, today, currency, subs }) {
     return n;
   };
   const map = { date: column('date'), description: column('description'), amount: column('amount'), currency: guess.currency, direction: guess.direction };
-  // A "money out" column on its own is all positive amounts; choosing an amount column by hand replaces it.
+  // A "money out" column of its own holds spending, and refunds with the opposite sign; choosing an amount column by hand replaces it.
   const separate = map.amount === null || map.amount === guess.debit;
   if (map.amount === null) map.amount = guess.debit;
   const columns = Array.from({ length: width }, (_, i) => header[i] || `Column ${i + 1}`);
@@ -317,7 +337,7 @@ export function readStatement(buf, { choice = {}, today, currency, subs }) {
   // Current accounts show spending as negative, many credit cards as positive. Most rows are spending.
   const below = amounts.filter((a) => a < 0).length;
   const above = amounts.filter((a) => a > 0).length;
-  map.spending = ['negative', 'positive'].includes(choice.spending) ? choice.spending : below >= above && below > 0 ? 'negative' : 'positive';
+  map.spending = ['negative', 'positive'].includes(choice.spending) ? choice.spending : below > above || (below === above && below > 0 && !separate) ? 'negative' : 'positive';
 
   const payments = [];
   let skipped = 0;
@@ -327,14 +347,14 @@ export function readStatement(buf, { choice = {}, today, currency, subs }) {
     const description = cell(r, map.description).slice(0, 200);
     if (separate && raw[i] === '') return; // money in
     if (!date || amount === null || !description) { skipped++; return; }
-    const out = separate ? amount !== 0 : directions ? OUTGOING.test(directions[i]) : map.spending === 'negative' ? amount < 0 : amount > 0;
+    const out = directions ? OUTGOING.test(directions[i]) : map.spending === 'negative' ? amount < 0 : amount > 0;
     if (!out) return;
     const code = cell(r, map.currency).toUpperCase();
     payments.push({ date, description, amount: Math.abs(amount), currency: /^[A-Z]{3}$/.test(code) ? code : currency });
   });
   return {
     columns, sample: rows.slice(0, 3).map((r) => columns.map((_, i) => (r[i] ?? '').trim().slice(0, 80))),
-    mapping: { date: map.date, description: map.description, amount: map.amount, date_order: map.date_order, decimal: map.decimal, spending: map.spending, signed: !separate && !directions },
+    mapping: { date: map.date, description: map.description, amount: map.amount, date_order: map.date_order, decimal: map.decimal, spending: map.spending, signed: !directions && (!separate || (below > 0 && above > 0)) },
     rows: rows.length, payments: payments.length, skipped,
     suggestions: map.date === null || map.description === null || map.amount === null ? [] : findSubscriptions(payments, { today, subs }),
   };

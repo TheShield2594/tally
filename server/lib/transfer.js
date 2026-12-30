@@ -189,7 +189,7 @@ export function exportCsv(db, user) {
   return rows.join('\r\n') + '\r\n';
 }
 
-export function parseCsv(text) {
+export function parseCsv(text, separator = ',') {
   const rows = [];
   let row = [];
   let cell = '';
@@ -202,7 +202,7 @@ export function parseCsv(text) {
       else if (ch === '"') quoted = false;
       else cell += ch;
     } else if (ch === '"') quoted = true;
-    else if (ch === ',') { row.push(cell); cell = ''; }
+    else if (ch === separator) { row.push(cell); cell = ''; }
     else if (ch === '\n' || ch === '\r') {
       if (ch === '\r' && text[i + 1] === '\n') i++;
       row.push(cell); rows.push(row); row = []; cell = '';

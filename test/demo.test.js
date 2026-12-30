@@ -53,6 +53,7 @@ test('anything that sends, uploads or changes the login is off in the demo', asy
     ['POST', '/api/channels', { type: 'webhook', config: { url: 'https://example.com' } }],
     ['POST', '/api/push/subscribe', { endpoint: 'https://fcm.googleapis.com/x' }],
     ['POST', '/api/currencies/refresh'],
+    ['POST', '/api/statement', {}],
     ['POST', '/api/import/tally', { format: 'tally', subscriptions: [] }],
     ['GET', '/api/admin'],
   ];

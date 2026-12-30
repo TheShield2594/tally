@@ -12,6 +12,7 @@ import { saveShares } from './lib/shares.js';
 import * as v from './lib/validate.js';
 import { CHANNEL_TYPES, redactConfig, deliver, userChannels } from './lib/notify.js';
 import { exportJson, exportCsv, importJson, importWallos, importCsv } from './lib/transfer.js';
+import { readStatement } from './lib/statement.js';
 import { buildIcs } from './lib/ics.js';
 import * as totp from './lib/totp.js';
 import { qrSvg } from './lib/qr.js';
@@ -722,6 +723,12 @@ export function createApp({
   r.post('/api/import/csv', async ({ user, req }) => {
     const buf = await readBody(req, 5_000_000);
     return importCsv(db, user, buf.toString('utf8'), { ensureCurrency, today: today() });
+  }, { raw: true, demoBlocked: true });
+  // Only reads the file: suggestions come back for the person to confirm, and nothing is kept.
+  r.post('/api/statement', async ({ user, req, query }) => {
+    const buf = await readBody(req, 5_000_000);
+    const subs = domain.listSubscriptions(db, user.id, today());
+    return readStatement(buf, { choice: Object.fromEntries(query), today: today(), currency: user.main_currency, subs });
   }, { raw: true, demoBlocked: true });
   r.post('/api/import/wallos', async ({ user, req, query }) => {
     const buf = await readBody(req, 100_000_000);

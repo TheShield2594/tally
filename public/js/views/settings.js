@@ -2,6 +2,7 @@ import { h, icon, money, fmtDate, field, select, colorPicker, toast, confirmDial
 import { shortcutsOn, setShortcuts } from '../shortcuts.js';
 import { api } from '../api.js';
 import { pageHead } from './overview.js';
+import { reviewStatement } from '../statement.js';
 
 const SECTIONS = [
   ['general', 'General'],
@@ -377,6 +378,17 @@ async function data(ctx) {
           try { done(await api.upload(`/api/import/wallos${wallosUser.value ? `?user=${encodeURIComponent(wallosUser.value)}` : ''}`, f)); } catch (err) { fail(err); }
         }) }, icon('upload', 16), 'Choose wallos.db')),
       h('p', { class: 'muted small' }, 'If your Wallos had several accounts, type the one to bring over. Otherwise the first account is used.')),
+    card('Find subscriptions in a bank statement', 'Download your transactions from your bank as a CSV file and choose it here; a year works best. Tally looks for payments that repeat and shows them for you to pick from. The statement itself isn’t kept.',
+      h('div', { class: 'form-actions start' },
+        h('button', { class: 'btn btn-ghost', disabled: ctx.user.demo, onclick: () => pick('.csv,.txt,text/csv,text/plain', async (f) => {
+          try {
+            const added = await reviewStatement(ctx, f, await api.upload('/api/statement', f));
+            if (!added) return;
+            toast(`Added ${added} subscription${added === 1 ? '' : 's'}`);
+            ctx.reloadLists();
+            location.hash = '#/subscriptions';
+          } catch (err) { fail(err); }
+        }) }, icon('search', 16), 'Choose a statement (CSV)'))),
     card('Backup', 'A full copy of your subscriptions, payment history, price changes and lists.',
       h('div', { class: 'form-actions start' },
         h('a', { class: 'btn btn-ghost', href: '/api/export', download: true }, icon('download', 16), 'Download backup (JSON)'),

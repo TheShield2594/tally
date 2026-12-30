@@ -329,6 +329,9 @@ input[type=checkbox], input[type=radio] { accent-color: var(--primary); width: 1
 .shares { gap: 8px; }
 .share-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 36px; }
 .share-row > input { width: 120px !important; height: 36px !important; }
+.found-row { display: flex; align-items: center; gap: 12px; width: 100%; }
+label.found-row { cursor: pointer; }
+.found .row-meta { white-space: normal; overflow-wrap: anywhere; }
 details.more { border-top: 1px solid var(--line); padding-top: 12px; display: flex; flex-direction: column; gap: 14px; }
 details.more[open] > summary { margin-bottom: 14px; }
 details.more > summary { cursor: pointer; font-weight: 600; font-size: 14px; color: var(--link); list-style: none; }
